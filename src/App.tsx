@@ -1,0 +1,963 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Heart,
+  Lightbulb,
+  Menu,
+  RotateCcw,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  ActiveErrorPulse,
+  ActiveExitAnim,
+  ArrowBoard,
+  BoardViewportTransform,
+  clampTransform,
+} from './components/ArrowBoard';
+import { ConfirmResetModal } from './components/ConfirmResetModal';
+import { DifficultyModal } from './components/DifficultyModal';
+import { formatDuration, GameModals } from './components/GameModals';
+import { MainMenu } from './components/MainMenu';
+import { OptionsModal } from './components/OptionsModal';
+import { getBoardViewBox } from './engine/geometry';
+import {
+  buildCellMap,
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_ORDER,
+  findRayCollision,
+  generatePuzzle,
+  getFreeArrowIds,
+} from './engine/puzzleGenerator';
+import {
+  ActivePuzzleSave,
+  ArrowEntity,
+  DifficultyId,
+  DifficultyStats,
+  GameStatus,
+  PuzzleBoard,
+  SavedPreferences,
+} from './types/game';
+import { soundEngine } from './utils/sound';
+
+const STORAGE_KEY = 'arrowway_preferences_v2';
+const MAX_LIVES = 3;
+
+function createEmptyStats(): Record<DifficultyId, DifficultyStats> {
+  return {
+    classic: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
+    twisted: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
+    intricate: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
+    master: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
+    apex: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
+  };
+}
+
+function loadPreferences(): SavedPreferences {
+  const defaults: SavedPreferences = {
+    difficulty: 'classic',
+    livesEnabled: false,
+    hideTimer: false,
+    soundEnabled: true,
+    darkMode: false,
+    streak: 0,
+    statsByDifficulty: createEmptyStats(),
+    activeSave: null,
+  };
+
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedPreferences>;
+    const empty = createEmptyStats();
+    const mergedStats = { ...empty };
+    for (const diff of DIFFICULTY_ORDER) {
+      const saved = parsed.statsByDifficulty?.[diff];
+      if (saved) {
+        mergedStats[diff] = {
+          lastCompletedLevel:
+            typeof saved.lastCompletedLevel === 'number' && saved.lastCompletedLevel >= 0
+              ? Math.floor(saved.lastCompletedLevel)
+              : 0,
+          solvedCount: typeof saved.solvedCount === 'number' ? saved.solvedCount : 0,
+          bestTimeMs: typeof saved.bestTimeMs === 'number' ? saved.bestTimeMs : null,
+          perfectCount: typeof saved.perfectCount === 'number' ? saved.perfectCount : 0,
+        };
+      }
+    }
+
+    let validActiveSave: ActivePuzzleSave | null = null;
+    if (
+      parsed.activeSave &&
+      DIFFICULTY_ORDER.includes(parsed.activeSave.difficulty) &&
+      typeof parsed.activeSave.level === 'number' &&
+      Array.isArray(parsed.activeSave.clearedOrder)
+    ) {
+      validActiveSave = {
+        difficulty: parsed.activeSave.difficulty,
+        level: Math.max(1, Math.floor(parsed.activeSave.level)),
+        clearedOrder: parsed.activeSave.clearedOrder.filter((id): id is string => typeof id === 'string'),
+        mistakes: typeof parsed.activeSave.mistakes === 'number' ? parsed.activeSave.mistakes : 0,
+        hintsUsed: typeof parsed.activeSave.hintsUsed === 'number' ? parsed.activeSave.hintsUsed : 0,
+        livesRemaining:
+          typeof parsed.activeSave.livesRemaining === 'number'
+            ? parsed.activeSave.livesRemaining
+            : MAX_LIVES,
+        elapsedMs: typeof parsed.activeSave.elapsedMs === 'number' ? parsed.activeSave.elapsedMs : 0,
+      };
+    }
+
+    const difficulty =
+      validActiveSave?.difficulty ??
+      (parsed.difficulty && DIFFICULTY_ORDER.includes(parsed.difficulty)
+        ? parsed.difficulty
+        : defaults.difficulty);
+
+    return {
+      difficulty,
+      livesEnabled: typeof parsed.livesEnabled === 'boolean' ? parsed.livesEnabled : defaults.livesEnabled,
+      hideTimer: typeof parsed.hideTimer === 'boolean' ? parsed.hideTimer : defaults.hideTimer,
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaults.soundEnabled,
+      darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : defaults.darkMode,
+      streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
+      statsByDifficulty: mergedStats,
+      activeSave: validActiveSave,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export default function App() {
+  const [prefs, setPrefs] = useState<SavedPreferences>(() => loadPreferences());
+  const [currentLevel, setCurrentLevel] = useState<number>(() => {
+    if (prefs.activeSave && prefs.activeSave.difficulty === prefs.difficulty) {
+      return prefs.activeSave.level;
+    }
+    return (prefs.statsByDifficulty[prefs.difficulty]?.lastCompletedLevel ?? 0) + 1;
+  });
+  const [board, setBoard] = useState<PuzzleBoard>(() =>
+    generatePuzzle(
+      prefs.difficulty,
+      prefs.activeSave && prefs.activeSave.difficulty === prefs.difficulty
+        ? prefs.activeSave.level
+        : (prefs.statsByDifficulty[prefs.difficulty]?.lastCompletedLevel ?? 0) + 1
+    )
+  );
+
+  const [status, setStatus] = useState<GameStatus>('MENU');
+  const [difficultyModalOpen, setDifficultyModalOpen] = useState<boolean>(false);
+  const [optionsModalOpen, setOptionsModalOpen] = useState<boolean>(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
+  const [isReplaying, setIsReplaying] = useState<boolean>(false);
+
+  const [clearedOrder, setClearedOrder] = useState<string[]>([]);
+  const [exitingAnims, setExitingAnims] = useState<ActiveExitAnim[]>([]);
+  const [errorPulse, setErrorPulse] = useState<ActiveErrorPulse | null>(null);
+  const [hintArrowId, setHintArrowId] = useState<string | null>(null);
+  const [boardTransform, setBoardTransform] = useState<BoardViewportTransform>({
+    scale: 1,
+    panX: 0,
+    panY: 0,
+  });
+
+  const [livesRemaining, setLivesRemaining] = useState<number>(MAX_LIVES);
+  const [heartShakeKey, setHeartShakeKey] = useState<number>(0);
+  const [mistakes, setMistakes] = useState<number>(0);
+  const [hintsUsed, setHintsUsed] = useState<number>(0);
+  const [comboStreak, setComboStreak] = useState<number>(0);
+
+  const [accumulatedMs, setAccumulatedMs] = useState<number>(0);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
+
+  const pendingOutcomeTimer = useRef<number | null>(null);
+  const replayTimerRef = useRef<number | null>(null);
+  const replayFullOrderRef = useRef<string[] | null>(null);
+  const errorKeyCounter = useRef<number>(1);
+
+  const clearedIds = useMemo(() => new Set(clearedOrder), [clearedOrder]);
+
+  const cancelTimersAndReplay = useCallback(() => {
+    if (pendingOutcomeTimer.current !== null) {
+      window.clearTimeout(pendingOutcomeTimer.current);
+      pendingOutcomeTimer.current = null;
+    }
+    if (replayTimerRef.current !== null) {
+      window.clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    replayFullOrderRef.current = null;
+    setIsReplaying(false);
+  }, []);
+
+  // Persist preferences, stats, theme class, and active save
+  useEffect(() => {
+    soundEngine.setEnabled(prefs.soundEnabled);
+    document.documentElement.classList.toggle('dark', prefs.darkMode);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', prefs.darkMode ? '#020617' : '#EEF1F5');
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [prefs]);
+
+  // Live timer while actively playing (paused during fast replay)
+  useEffect(() => {
+    if (status !== 'PLAYING' || isReplaying || startedAt === null) return;
+    const interval = window.setInterval(() => {
+      setElapsedMs(accumulatedMs + (Date.now() - startedAt));
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [status, isReplaying, startedAt, accumulatedMs]);
+
+  useEffect(() => {
+    return () => cancelTimersAndReplay();
+  }, [cancelTimersAndReplay]);
+
+  const getCurrentElapsed = useCallback(() => {
+    if (startedAt === null) return accumulatedMs;
+    return accumulatedMs + (Date.now() - startedAt);
+  }, [accumulatedMs, startedAt]);
+
+  const saveInProgressSnapshot = useCallback(
+    (
+      nextBoard: PuzzleBoard,
+      nextOrder: string[],
+      nextMistakes: number,
+      nextHints: number,
+      nextLives: number,
+      nextElapsedMs: number
+    ) => {
+      setPrefs((prev) => ({
+        ...prev,
+        difficulty: nextBoard.difficulty,
+        activeSave: {
+          difficulty: nextBoard.difficulty,
+          level: nextBoard.level,
+          clearedOrder: nextOrder,
+          mistakes: nextMistakes,
+          hintsUsed: nextHints,
+          livesRemaining: nextLives,
+          elapsedMs: nextElapsedMs,
+        },
+      }));
+    },
+    []
+  );
+
+  const resetBoardProgress = useCallback(
+    (nextBoard?: PuzzleBoard, nextStatus: GameStatus = 'PLAYING') => {
+      cancelTimersAndReplay();
+      const targetBoard = nextBoard ?? board;
+      if (nextBoard) {
+        setBoard(nextBoard);
+      }
+      setClearedOrder([]);
+      setExitingAnims([]);
+      setErrorPulse(null);
+      setHintArrowId(null);
+      setBoardTransform({ scale: 1, panX: 0, panY: 0 });
+      setStatus(nextStatus);
+      setLivesRemaining(MAX_LIVES);
+      setMistakes(0);
+      setHintsUsed(0);
+      setComboStreak(0);
+      setAccumulatedMs(0);
+      setStartedAt(null);
+      setElapsedMs(0);
+
+      setPrefs((prev) => ({
+        ...prev,
+        difficulty: targetBoard.difficulty,
+        activeSave: {
+          difficulty: targetBoard.difficulty,
+          level: targetBoard.level,
+          clearedOrder: [],
+          mistakes: 0,
+          hintsUsed: 0,
+          livesRemaining: MAX_LIVES,
+          elapsedMs: 0,
+        },
+      }));
+    },
+    [board, cancelTimersAndReplay]
+  );
+
+  /**
+   * Starts or resumes the currently selected puzzle.
+   * If an in-progress save exists with cleared arrows, seeds the board fresh
+   * and rapidly plays back every removed arrow in recorded order.
+   */
+  const handleStartOrResume = useCallback(() => {
+    const save = prefs.activeSave;
+    const matchesCurrent =
+      save !== null && save.difficulty === board.difficulty && save.level === board.level;
+
+    if (!matchesCurrent || save.clearedOrder.length === 0) {
+      resetBoardProgress(board, 'PLAYING');
+      return;
+    }
+
+    const arrowById = new Map<string, ArrowEntity>();
+    for (const arrow of board.arrows) {
+      arrowById.set(arrow.id, arrow);
+    }
+    const validReplayOrder = save.clearedOrder.filter((id) => arrowById.has(id));
+
+    if (validReplayOrder.length === 0) {
+      resetBoardProgress(board, 'PLAYING');
+      return;
+    }
+
+    // Greedy wave search: group all cleared arrows that can leave simultaneously in each wave
+    const toReplay = new Set<string>(validReplayOrder);
+    let simRemaining = [...board.arrows];
+    const waves: ArrowEntity[][] = [];
+
+    while (toReplay.size > 0) {
+      const cellMap = buildCellMap(simRemaining);
+      const wave = simRemaining.filter(
+        (a) => toReplay.has(a.id) && !findRayCollision(a, cellMap, board.cols, board.rows)
+      );
+      if (wave.length === 0) {
+        const leftover = simRemaining.filter((a) => toReplay.has(a.id));
+        if (leftover.length > 0) waves.push(leftover);
+        break;
+      }
+      waves.push(wave);
+      const waveSet = new Set(wave.map((a) => a.id));
+      for (const id of waveSet) toReplay.delete(id);
+      simRemaining = simRemaining.filter((a) => !waveSet.has(a.id));
+    }
+
+    if (waves.length === 0) {
+      resetBoardProgress(board, 'PLAYING');
+      return;
+    }
+
+    cancelTimersAndReplay();
+    setClearedOrder([]);
+    setExitingAnims([]);
+    setErrorPulse(null);
+    setHintArrowId(null);
+    setBoardTransform({ scale: 1, panX: 0, panY: 0 });
+    setLivesRemaining(Math.max(1, save.livesRemaining));
+    setMistakes(save.mistakes);
+    setHintsUsed(save.hintsUsed);
+    setComboStreak(0);
+    setAccumulatedMs(save.elapsedMs);
+    setElapsedMs(save.elapsedMs);
+    setStartedAt(null);
+    setStatus('PLAYING');
+    setIsReplaying(true);
+
+    replayFullOrderRef.current = validReplayOrder;
+
+    const WAVE_CADENCE_MS = 250;
+    let waveIdx = 0;
+
+    const launchNextWave = () => {
+      const wave = waves[waveIdx];
+      const now = performance.now();
+      const waveIds = wave.map((a) => a.id);
+      const waveAnims: ActiveExitAnim[] = wave.map((arrow) => ({ arrow, startedAt: now }));
+
+      setClearedOrder((prev) => [...prev, ...waveIds]);
+      setExitingAnims((prev) => [...prev, ...waveAnims]);
+
+      waveIdx += 1;
+      if (waveIdx < waves.length) {
+        replayTimerRef.current = window.setTimeout(launchNextWave, WAVE_CADENCE_MS);
+      } else {
+        replayTimerRef.current = window.setTimeout(() => {
+          replayTimerRef.current = null;
+          replayFullOrderRef.current = null;
+          setIsReplaying(false);
+          setStartedAt(Date.now());
+        }, WAVE_CADENCE_MS);
+      }
+    };
+
+    launchNextWave();
+  }, [prefs.activeSave, board, resetBoardProgress, cancelTimersAndReplay]);
+
+  const handleSkipReplay = useCallback(() => {
+    const fullOrder = replayFullOrderRef.current;
+    if (replayTimerRef.current !== null) {
+      window.clearTimeout(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    replayFullOrderRef.current = null;
+    if (fullOrder) {
+      setClearedOrder(fullOrder);
+    }
+    setExitingAnims([]);
+    setIsReplaying(false);
+    setStartedAt(Date.now());
+  }, []);
+
+  const handleReturnToMenu = useCallback(() => {
+    const fullOrder = replayFullOrderRef.current ?? clearedOrder;
+    cancelTimersAndReplay();
+    setExitingAnims([]);
+    if (status === 'PLAYING') {
+      const currentElapsed = getCurrentElapsed();
+      setClearedOrder(fullOrder);
+      setElapsedMs(currentElapsed);
+      setAccumulatedMs(currentElapsed);
+      setStartedAt(null);
+      saveInProgressSnapshot(
+        board,
+        fullOrder,
+        mistakes,
+        hintsUsed,
+        livesRemaining,
+        currentElapsed
+      );
+    }
+    setStatus('MENU');
+  }, [
+    cancelTimersAndReplay,
+    status,
+    getCurrentElapsed,
+    saveInProgressSnapshot,
+    board,
+    clearedOrder,
+    mistakes,
+    hintsUsed,
+    livesRemaining,
+  ]);
+
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      const { width: vbW, height: vbH } = getBoardViewBox(board.cols, board.rows);
+      const aspect = vbW / vbH;
+      setBoardTransform((prev) => {
+        const nextScale = prev.scale * factor;
+        const boardW = Math.min(window.innerWidth * 0.96, window.innerHeight * 0.77 * aspect, 680);
+        const boardH = boardW / aspect;
+        const cx = boardW / 2;
+        const cy = boardH / 2;
+        const bx = (cx - prev.panX) / prev.scale;
+        const by = (cy - prev.panY) / prev.scale;
+        return clampTransform(nextScale, cx - bx * nextScale, cy - by * nextScale, boardW, boardH);
+      });
+    },
+    [board.cols, board.rows]
+  );
+
+  const goToLevel = useCallback(
+    (targetDifficulty: DifficultyId, targetLevel: number, stayInMenu = false) => {
+      const safeLevel = Math.max(1, Math.floor(targetLevel));
+      setCurrentLevel(safeLevel);
+      const seededBoard = generatePuzzle(targetDifficulty, safeLevel);
+      resetBoardProgress(seededBoard, stayInMenu ? 'MENU' : 'PLAYING');
+    },
+    [resetBoardProgress]
+  );
+
+  const handleNextLevel = useCallback(() => {
+    goToLevel(prefs.difficulty, currentLevel + 1, false);
+  }, [goToLevel, prefs.difficulty, currentLevel]);
+
+  const handleSelectDifficulty = useCallback(
+    (diff: DifficultyId) => {
+      if (diff === prefs.difficulty) {
+        return;
+      }
+      const nextLevel = (prefs.statsByDifficulty[diff]?.lastCompletedLevel ?? 0) + 1;
+      const stayInMenu = status === 'MENU';
+      setPrefs((prev) => ({ ...prev, difficulty: diff }));
+      goToLevel(diff, nextLevel, stayInMenu);
+    },
+    [prefs.difficulty, prefs.statsByDifficulty, status, goToLevel]
+  );
+
+  const handleToggleLives = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, livesEnabled: !prev.livesEnabled }));
+    if (status === 'GAME_OVER') {
+      resetBoardProgress(undefined, 'PLAYING');
+    } else {
+      setLivesRemaining(MAX_LIVES);
+    }
+  }, [status, resetBoardProgress]);
+
+  const handleToggleHideTimer = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, hideTimer: !prev.hideTimer }));
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
+  }, []);
+
+  const handleToggleDarkMode = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }));
+  }, []);
+
+  const handleExitComplete = useCallback((arrowId: string) => {
+    setExitingAnims((prev) => prev.filter((item) => item.arrow.id !== arrowId));
+  }, []);
+
+  const handleArrowClick = useCallback(
+    (arrow: ArrowEntity) => {
+      if (status !== 'PLAYING' || isReplaying || clearedIds.has(arrow.id)) return;
+
+      const clickNow = Date.now();
+      const effectiveStart = startedAt ?? clickNow;
+      if (startedAt === null) {
+        setStartedAt(clickNow);
+      }
+      const currentElapsed = accumulatedMs + (clickNow - effectiveStart);
+
+      setHintArrowId(null);
+
+      const remainingArrows = board.arrows.filter((a) => !clearedIds.has(a.id));
+      const activeCellMap = buildCellMap(remainingArrows);
+      const collision = findRayCollision(arrow, activeCellMap, board.cols, board.rows);
+
+      if (!collision) {
+        const nextOrder = [...clearedOrder, arrow.id];
+        setClearedOrder(nextOrder);
+        setExitingAnims((prev) => [
+          ...prev.filter((a) => a.arrow.id !== arrow.id),
+          { arrow, startedAt: performance.now() },
+        ]);
+        soundEngine.playEscape(comboStreak);
+        setComboStreak((c) => c + 1);
+
+        if (nextOrder.length === board.arrows.length) {
+          setElapsedMs(currentElapsed);
+          cancelTimersAndReplay();
+          pendingOutcomeTimer.current = window.setTimeout(() => {
+            soundEngine.playVictory();
+            setStatus('VICTORY');
+            setPrefs((prev) => {
+              const curStats = prev.statsByDifficulty[board.difficulty];
+              const isPerfect = mistakes === 0 && hintsUsed === 0;
+              const nextBest =
+                curStats.bestTimeMs === null
+                  ? currentElapsed
+                  : Math.min(curStats.bestTimeMs, currentElapsed);
+              return {
+                ...prev,
+                streak: prev.streak + 1,
+                statsByDifficulty: {
+                  ...prev.statsByDifficulty,
+                  [board.difficulty]: {
+                    lastCompletedLevel: Math.max(curStats.lastCompletedLevel, board.level),
+                    solvedCount: curStats.solvedCount + 1,
+                    bestTimeMs: nextBest,
+                    perfectCount: curStats.perfectCount + (isPerfect ? 1 : 0),
+                  },
+                },
+                activeSave: {
+                  difficulty: board.difficulty,
+                  level: board.level + 1,
+                  clearedOrder: [],
+                  mistakes: 0,
+                  hintsUsed: 0,
+                  livesRemaining: MAX_LIVES,
+                  elapsedMs: 0,
+                },
+              };
+            });
+          }, 680);
+        } else {
+          saveInProgressSnapshot(
+            board,
+            nextOrder,
+            mistakes,
+            hintsUsed,
+            livesRemaining,
+            currentElapsed
+          );
+        }
+      } else {
+        soundEngine.playBlockedError();
+        setComboStreak(0);
+        const nextMistakes = mistakes + 1;
+        setMistakes(nextMistakes);
+        setErrorPulse({
+          key: errorKeyCounter.current++,
+          arrowId: arrow.id,
+          blockingArrowId: collision.blockingArrowId,
+          hitCell: collision.hitCell,
+          distanceCells: collision.distanceCells,
+          startedAt: performance.now(),
+        });
+
+        if (prefs.livesEnabled) {
+          const nextLives = Math.max(0, livesRemaining - 1);
+          setLivesRemaining(nextLives);
+          setHeartShakeKey((k) => k + 1);
+
+          if (nextLives === 0) {
+            setElapsedMs(currentElapsed);
+            cancelTimersAndReplay();
+            pendingOutcomeTimer.current = window.setTimeout(() => {
+              soundEngine.playGameOver();
+              setStatus('GAME_OVER');
+              setPrefs((prev) => ({
+                ...prev,
+                streak: 0,
+                activeSave: {
+                  difficulty: board.difficulty,
+                  level: board.level,
+                  clearedOrder: [],
+                  mistakes: 0,
+                  hintsUsed: 0,
+                  livesRemaining: MAX_LIVES,
+                  elapsedMs: 0,
+                },
+              }));
+            }, 420);
+          } else {
+            saveInProgressSnapshot(
+              board,
+              clearedOrder,
+              nextMistakes,
+              hintsUsed,
+              nextLives,
+              currentElapsed
+            );
+          }
+        } else {
+          saveInProgressSnapshot(
+            board,
+            clearedOrder,
+            nextMistakes,
+            hintsUsed,
+            livesRemaining,
+            currentElapsed
+          );
+        }
+      }
+    },
+    [
+      status,
+      isReplaying,
+      clearedIds,
+      clearedOrder,
+      startedAt,
+      accumulatedMs,
+      board,
+      comboStreak,
+      mistakes,
+      hintsUsed,
+      prefs.livesEnabled,
+      livesRemaining,
+      cancelTimersAndReplay,
+      saveInProgressSnapshot,
+    ]
+  );
+
+  const handleHint = useCallback(() => {
+    if (status !== 'PLAYING' || isReplaying) return;
+    const remaining = board.arrows.filter((a) => !clearedIds.has(a.id));
+    if (remaining.length === 0) return;
+
+    const freeIds = getFreeArrowIds(remaining, board.cols, board.rows);
+    if (freeIds.length === 0) return;
+
+    const candidate = freeIds.find((id) => id !== hintArrowId) ?? freeIds[0];
+    setHintArrowId(candidate);
+    const nextHints = hintsUsed + 1;
+    setHintsUsed(nextHints);
+    saveInProgressSnapshot(
+      board,
+      clearedOrder,
+      mistakes,
+      nextHints,
+      livesRemaining,
+      getCurrentElapsed()
+    );
+  }, [
+    status,
+    isReplaying,
+    board,
+    clearedIds,
+    clearedOrder,
+    hintArrowId,
+    hintsUsed,
+    mistakes,
+    livesRemaining,
+    getCurrentElapsed,
+    saveInProgressSnapshot,
+  ]);
+
+  const remainingCount = board.arrows.length - clearedIds.size;
+  const currentConfig = DIFFICULTY_CONFIGS[prefs.difficulty];
+  const currentStats = prefs.statsByDifficulty[prefs.difficulty];
+
+  const boardViewBox = useMemo(
+    () => getBoardViewBox(board.cols, board.rows),
+    [board.cols, board.rows]
+  );
+  const boardCssWidth = useMemo(() => {
+    const aspect = boardViewBox.width / boardViewBox.height;
+    return `min(96vw, calc(77vh * ${aspect.toFixed(6)}), 680px)`;
+  }, [boardViewBox.width, boardViewBox.height]);
+
+  const progressPct = useMemo(() => {
+    if (board.arrows.length === 0) return 0;
+    return Math.round((clearedIds.size / board.arrows.length) * 100);
+  }, [clearedIds.size, board.arrows.length]);
+
+  return (
+    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
+      {/* Clean 3-zone Top Bar */}
+      <header className="relative z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+          <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+            Arrowway
+          </span>
+
+          <div className="font-mono-tabular hidden items-center gap-2 text-xs text-slate-500 dark:text-slate-400 sm:flex">
+            <span>{currentConfig.label}</span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+            <span>Level {currentLevel}</span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+            <span>{currentConfig.cols}×{currentConfig.rows}</span>
+          </div>
+
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={handleReturnToMenu}
+              disabled={status === 'MENU'}
+              title="Main menu"
+              aria-label="Main menu"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 disabled:cursor-default dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {status === 'MENU' ? (
+        <MainMenu
+          board={board}
+          difficulty={prefs.difficulty}
+          level={currentLevel}
+          stats={currentStats}
+          activeSave={prefs.activeSave}
+          livesEnabled={prefs.livesEnabled}
+          hideTimer={prefs.hideTimer}
+          darkMode={prefs.darkMode}
+          onStartOrResume={handleStartOrResume}
+          onResetAndPlay={() => setConfirmResetOpen(true)}
+          onSelectLevel={(lvl) => goToLevel(prefs.difficulty, lvl, true)}
+          onOpenDifficulty={() => setDifficultyModalOpen(true)}
+          onOpenOptions={() => setOptionsModalOpen(true)}
+        />
+      ) : (
+        <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-2 py-2 sm:px-6 sm:py-3">
+          {/* Compact Single-Row Workspace Toolbar */}
+          <div
+            style={{ width: boardCssWidth }}
+            className="relative z-30 mb-2 flex flex-nowrap items-center justify-between gap-2 rounded-xl bg-[#EEF1F5]/95 py-0.5 backdrop-blur-[2px] dark:bg-slate-950/95"
+          >
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap sm:gap-2 sm:text-sm">
+              <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                L{currentLevel}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
+                {remainingCount}/{board.arrows.length}
+              </span>
+              {!prefs.hideTimer && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="font-mono-tabular text-slate-700 dark:text-slate-300">{formatDuration(elapsedMs)}</span>
+                </>
+              )}
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+              <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
+                {mistakes} {mistakes === 1 ? 'err' : 'errs'}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {prefs.livesEnabled && (
+                <div
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50/70 px-2 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300 whitespace-nowrap shrink-0"
+                  aria-label={`${livesRemaining} of ${MAX_LIVES} lives remaining`}
+                >
+                  <span key={heartShakeKey} className="animate-heart-shake inline-flex items-center gap-0.5">
+                    {Array.from({ length: MAX_LIVES }).map((_, idx) => {
+                      const alive = idx < livesRemaining;
+                      return (
+                        <Heart
+                          key={idx}
+                          className={`h-3 w-3 transition-opacity ${
+                            alive ? 'fill-red-600 text-red-600 dark:fill-red-400 dark:text-red-400' : 'text-red-300 dark:text-red-900'
+                          }`}
+                        />
+                      );
+                    })}
+                  </span>
+                  <span className="font-mono-tabular">{livesRemaining}/{MAX_LIVES}</span>
+                </div>
+              )}
+
+              {isReplaying && (
+                <button
+                  type="button"
+                  onClick={handleSkipReplay}
+                  className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Skip
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleHint}
+                disabled={status !== 'PLAYING' || isReplaying || remainingCount === 0}
+                title="Highlight an arrow with a clear path"
+                aria-label="Hint"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-45 disabled:cursor-not-allowed shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                <Lightbulb className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setConfirmResetOpen(true)}
+                title="Restart this level"
+                aria-label="Restart this level"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Arrow Maze Board + Compact Progress & Zoom Footer */}
+          <div style={{ width: boardCssWidth }} className="relative flex flex-col items-center">
+            <ArrowBoard
+              board={board}
+              clearedIds={clearedIds}
+              exitingAnims={exitingAnims}
+              errorPulse={errorPulse}
+              hintArrowId={hintArrowId}
+              disabled={status !== 'PLAYING' || isReplaying}
+              darkMode={prefs.darkMode}
+              transform={boardTransform}
+              onTransformChange={setBoardTransform}
+              onArrowClick={handleArrowClick}
+              onExitComplete={handleExitComplete}
+            />
+
+            <div className="relative z-30 mt-2.5 flex w-full items-center gap-3">
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-800">
+                <div
+                  className="h-full bg-slate-900 transition-transform duration-200 ease-out origin-left dark:bg-slate-100"
+                  style={{ transform: `scaleX(${progressPct / 100})` }}
+                />
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white/95 px-1 py-0.5 shadow-sm backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(1 / 1.35)}
+                  disabled={boardTransform.scale <= 1.01}
+                  aria-label="Zoom out"
+                  title="Zoom out"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBoardTransform({ scale: 1, panX: 0, panY: 0 })}
+                  disabled={boardTransform.scale <= 1.01}
+                  title="Reset zoom"
+                  className="font-mono-tabular px-1.5 text-[11px] font-semibold text-slate-700 hover:text-slate-900 disabled:text-slate-400 dark:text-slate-200 dark:hover:text-white dark:disabled:text-slate-500 cursor-pointer disabled:cursor-default whitespace-nowrap"
+                >
+                  {boardTransform.scale.toFixed(1)}×
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomStep(1.35)}
+                  disabled={boardTransform.scale >= 7.95}
+                  aria-label="Zoom in"
+                  title="Zoom in (or pinch / scroll)"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </main>
+      )}
+
+      {/* Difficulty Menu Modal */}
+      <DifficultyModal
+        open={difficultyModalOpen}
+        difficulty={prefs.difficulty}
+        statsByDifficulty={prefs.statsByDifficulty}
+        onSelectDifficulty={handleSelectDifficulty}
+        onClose={() => setDifficultyModalOpen(false)}
+      />
+
+      {/* Options Menu Modal */}
+      <OptionsModal
+        open={optionsModalOpen}
+        livesEnabled={prefs.livesEnabled}
+        hideTimer={prefs.hideTimer}
+        soundEnabled={prefs.soundEnabled}
+        darkMode={prefs.darkMode}
+        onToggleLives={handleToggleLives}
+        onToggleHideTimer={handleToggleHideTimer}
+        onToggleSound={handleToggleSound}
+        onToggleDarkMode={handleToggleDarkMode}
+        onClose={() => setOptionsModalOpen(false)}
+      />
+
+      {/* Victory / Game Over Modal */}
+      <GameModals
+        status={status}
+        difficulty={board.difficulty}
+        level={board.level}
+        elapsedMs={elapsedMs}
+        hideTimer={prefs.hideTimer}
+        mistakes={mistakes}
+        hintsUsed={hintsUsed}
+        livesEnabled={prefs.livesEnabled}
+        livesRemaining={livesRemaining}
+        totalArrows={board.arrows.length}
+        onNextLevel={handleNextLevel}
+        onRetrySame={() => resetBoardProgress(undefined, 'PLAYING')}
+        onMainMenu={handleReturnToMenu}
+      />
+
+      {/* Reset Warning & Confirmation Modal */}
+      <ConfirmResetModal
+        open={confirmResetOpen}
+        difficulty={board.difficulty}
+        level={board.level}
+        clearedCount={
+          status === 'MENU' &&
+          prefs.activeSave &&
+          prefs.activeSave.difficulty === board.difficulty &&
+          prefs.activeSave.level === board.level
+            ? prefs.activeSave.clearedOrder.length
+            : clearedOrder.length
+        }
+        totalArrows={board.arrows.length}
+        onCancel={() => setConfirmResetOpen(false)}
+        onConfirm={() => {
+          setConfirmResetOpen(false);
+          resetBoardProgress(board, 'PLAYING');
+        }}
+      />
+    </div>
+  );
+}

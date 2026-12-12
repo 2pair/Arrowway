@@ -1,0 +1,6 @@
+{
+  "name": "Arrowway",
+  "description": "A procedural arrow maze puzzle game where clear arrows snake off the screen and blocked arrows recoil on impact.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
