@@ -6,10 +6,12 @@ interface OptionsModalProps {
   open: boolean;
   livesEnabled: boolean;
   hideTimer: boolean;
+  hideErrors: boolean;
   soundEnabled: boolean;
   darkMode: boolean;
   onToggleLives: () => void;
   onToggleHideTimer: () => void;
+  onToggleHideErrors: () => void;
   onToggleSound: () => void;
   onToggleDarkMode: () => void;
   onClose: () => void;
@@ -19,10 +21,12 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   open,
   livesEnabled,
   hideTimer,
+  hideErrors,
   soundEnabled,
   darkMode,
   onToggleLives,
   onToggleHideTimer,
+  onToggleHideErrors,
   onToggleSound,
   onToggleDarkMode,
   onClose,
@@ -134,6 +138,29 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
               }`}
             >
               {hideTimer ? 'On' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={hideErrors}
+            onClick={onToggleHideErrors}
+            className="flex items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <div className="flex items-center gap-3">
+              <EyeOff className={`h-4 w-4 ${hideErrors ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`} />
+              <div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Hide Error Count</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Play without a visible error counter</div>
+              </div>
+            </div>
+            <span
+              className={`font-mono-tabular text-xs font-semibold ${
+                hideErrors ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {hideErrors ? 'On' : 'Off'}
             </span>
           </button>
 

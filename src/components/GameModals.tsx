@@ -9,6 +9,7 @@ interface GameModalsProps {
   level: number;
   elapsedMs: number;
   hideTimer: boolean;
+  hideErrors: boolean;
   mistakes: number;
   hintsUsed: number;
   livesEnabled: boolean;
@@ -32,6 +33,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   level,
   elapsedMs,
   hideTimer,
+  hideErrors,
   mistakes,
   hintsUsed,
   livesEnabled,
@@ -87,8 +89,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Errors</div>
-            <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">{mistakes}</div>
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {hideErrors ? (livesEnabled ? 'Hints' : 'Mode') : 'Errors'}
+            </div>
+            <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+              {hideErrors ? (livesEnabled ? hintsUsed : diffLabel) : mistakes}
+            </div>
           </div>
           <div>
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">

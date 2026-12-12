@@ -59,6 +59,7 @@ function loadPreferences(): SavedPreferences {
     difficulty: 'classic',
     livesEnabled: false,
     hideTimer: false,
+    hideErrors: false,
     soundEnabled: true,
     darkMode: false,
     streak: 0,
@@ -118,6 +119,7 @@ function loadPreferences(): SavedPreferences {
       difficulty,
       livesEnabled: typeof parsed.livesEnabled === 'boolean' ? parsed.livesEnabled : defaults.livesEnabled,
       hideTimer: typeof parsed.hideTimer === 'boolean' ? parsed.hideTimer : defaults.hideTimer,
+      hideErrors: typeof parsed.hideErrors === 'boolean' ? parsed.hideErrors : defaults.hideErrors,
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaults.soundEnabled,
       darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : defaults.darkMode,
       streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
@@ -568,6 +570,10 @@ export default function App() {
     setPrefs((prev) => ({ ...prev, hideTimer: !prev.hideTimer }));
   }, []);
 
+  const handleToggleHideErrors = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, hideErrors: !prev.hideErrors }));
+  }, []);
+
   const handleToggleSound = useCallback(() => {
     setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
   }, []);
@@ -871,10 +877,14 @@ export default function App() {
                   <span className="font-mono-tabular text-slate-700 dark:text-slate-300">{formatDuration(elapsedMs)}</span>
                 </>
               )}
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
-                {mistakes} {mistakes === 1 ? 'err' : 'errs'}
-              </span>
+              {!prefs.hideErrors && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
+                    {mistakes} {mistakes === 1 ? 'err' : 'errs'}
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -1008,10 +1018,12 @@ export default function App() {
         open={optionsModalOpen}
         livesEnabled={prefs.livesEnabled}
         hideTimer={prefs.hideTimer}
+        hideErrors={prefs.hideErrors}
         soundEnabled={prefs.soundEnabled}
         darkMode={prefs.darkMode}
         onToggleLives={handleToggleLives}
         onToggleHideTimer={handleToggleHideTimer}
+        onToggleHideErrors={handleToggleHideErrors}
         onToggleSound={handleToggleSound}
         onToggleDarkMode={handleToggleDarkMode}
         onClose={() => setOptionsModalOpen(false)}
@@ -1024,6 +1036,7 @@ export default function App() {
         level={board.level}
         elapsedMs={elapsedMs}
         hideTimer={prefs.hideTimer}
+        hideErrors={prefs.hideErrors}
         mistakes={mistakes}
         hintsUsed={hintsUsed}
         livesEnabled={prefs.livesEnabled}

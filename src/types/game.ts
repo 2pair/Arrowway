@@ -59,6 +59,7 @@ export interface SavedPreferences {
   difficulty: DifficultyId;
   livesEnabled: boolean;
   hideTimer: boolean;
+  hideErrors: boolean;
   soundEnabled: boolean;
   darkMode: boolean;
   streak: number;
