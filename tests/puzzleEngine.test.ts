@@ -72,7 +72,7 @@ test('all difficulty boards generate valid, contiguous, deterministic, 100%-solv
 test('geometry keeps cells square on rectangular boards and builds valid arrow tracks', () => {
   const board = generatePuzzle('classic', 2);
   const viewBox = getBoardViewBox(board.cols, board.rows);
-  assert.ok(viewBox.height > viewBox.width, '14x18 board viewBox should be taller than wide');
+  assert.ok(viewBox.height > viewBox.width, '14x24 board viewBox should be taller than wide');
 
   const c0 = getCellCenter(0, 0, board.cols, board.rows);
   const c1 = getCellCenter(1, 1, board.cols, board.rows);

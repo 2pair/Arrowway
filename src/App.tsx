@@ -19,7 +19,6 @@ import { DifficultyModal } from './components/DifficultyModal';
 import { formatDuration, GameModals } from './components/GameModals';
 import { MainMenu } from './components/MainMenu';
 import { OptionsModal } from './components/OptionsModal';
-import { getBoardViewBox } from './engine/geometry';
 import {
   buildCellMap,
   DIFFICULTY_CONFIGS,
@@ -175,6 +174,7 @@ export default function App() {
   const replayTimerRef = useRef<number | null>(null);
   const replayFullOrderRef = useRef<string[] | null>(null);
   const errorKeyCounter = useRef<number>(1);
+  const boardContainerRef = useRef<HTMLDivElement | null>(null);
 
   const clearedIds = useMemo(() => new Set(clearedOrder), [clearedOrder]);
 
@@ -456,23 +456,19 @@ export default function App() {
     livesRemaining,
   ]);
 
-  const handleZoomStep = useCallback(
-    (factor: number) => {
-      const { width: vbW, height: vbH } = getBoardViewBox(board.cols, board.rows);
-      const aspect = vbW / vbH;
-      setBoardTransform((prev) => {
-        const nextScale = prev.scale * factor;
-        const boardW = Math.min(window.innerWidth * 0.96, window.innerHeight * 0.77 * aspect, 680);
-        const boardH = boardW / aspect;
-        const cx = boardW / 2;
-        const cy = boardH / 2;
-        const bx = (cx - prev.panX) / prev.scale;
-        const by = (cy - prev.panY) / prev.scale;
-        return clampTransform(nextScale, cx - bx * nextScale, cy - by * nextScale, boardW, boardH);
-      });
-    },
-    [board.cols, board.rows]
-  );
+  const handleZoomStep = useCallback((factor: number) => {
+    const rect = boardContainerRef.current?.getBoundingClientRect();
+    const boardW = rect && rect.width > 0 ? rect.width : window.innerWidth - 24;
+    const boardH = rect && rect.height > 0 ? rect.height : Math.max(240, window.innerHeight - 170);
+    setBoardTransform((prev) => {
+      const nextScale = prev.scale * factor;
+      const cx = boardW / 2;
+      const cy = boardH / 2;
+      const bx = (cx - prev.panX) / prev.scale;
+      const by = (cy - prev.panY) / prev.scale;
+      return clampTransform(nextScale, cx - bx * nextScale, cy - by * nextScale, boardW, boardH);
+    });
+  }, []);
 
   const goToLevel = useCallback(
     (targetDifficulty: DifficultyId, targetLevel: number, stayInMenu = false) => {
@@ -717,15 +713,6 @@ export default function App() {
   const currentConfig = DIFFICULTY_CONFIGS[prefs.difficulty];
   const currentStats = prefs.statsByDifficulty[prefs.difficulty];
 
-  const boardViewBox = useMemo(
-    () => getBoardViewBox(board.cols, board.rows),
-    [board.cols, board.rows]
-  );
-  const boardCssWidth = useMemo(() => {
-    const aspect = boardViewBox.width / boardViewBox.height;
-    return `min(96vw, calc(77vh * ${aspect.toFixed(6)}), 680px)`;
-  }, [boardViewBox.width, boardViewBox.height]);
-
   const progressPct = useMemo(() => {
     if (board.arrows.length === 0) return 0;
     return Math.round((clearedIds.size / board.arrows.length) * 100);
@@ -749,10 +736,10 @@ export default function App() {
   };
 
   return (
-    <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
+    <div className="relative flex h-dvh flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
       {/* Clean 3-zone Top Bar */}
-      <header className="relative z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
+      <header className="relative z-30 shrink-0 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="flex w-full items-center justify-between gap-6 px-3 py-2.5 sm:px-6 sm:py-3">
           <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
             Arrowway
           </span>
@@ -801,12 +788,9 @@ export default function App() {
           onOpenOptions={() => setOptionsModalOpen(true)}
         />
       ) : (
-        <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col items-center justify-center px-2 py-2 sm:px-6 sm:py-3">
+        <main className="flex w-full flex-1 min-h-0 flex-col overflow-hidden px-2.5 pb-2.5 pt-1.5 sm:px-4 sm:pb-3.5 sm:pt-2">
           {/* Compact Single-Row Workspace Toolbar */}
-          <div
-            style={{ width: boardCssWidth }}
-            className="relative z-30 mb-2 flex flex-nowrap items-center justify-between gap-2 rounded-xl bg-[#EEF1F5]/95 py-0.5 backdrop-blur-[2px] dark:bg-slate-950/95"
-          >
+          <div className="relative z-30 mb-1.5 flex w-full shrink-0 flex-nowrap items-center justify-between gap-2 rounded-xl bg-[#EEF1F5]/95 py-0.5 backdrop-blur-[2px] dark:bg-slate-950/95 sm:mb-2">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap sm:gap-2 sm:text-sm">
               <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
                 L{currentLevel}
@@ -883,23 +867,26 @@ export default function App() {
             </div>
           </div>
 
-          {/* Interactive Arrow Maze Board + Compact Progress & Zoom Footer */}
-          <div style={{ width: boardCssWidth }} className="relative flex flex-col items-center">
-            <ArrowBoard
-              board={board}
-              clearedIds={clearedIds}
-              exitingAnims={exitingAnims}
-              errorPulse={errorPulse}
-              hintArrowId={hintArrowId}
-              disabled={status !== 'PLAYING' || isReplaying}
-              darkMode={prefs.darkMode}
-              transform={boardTransform}
-              onTransformChange={setBoardTransform}
-              onArrowClick={handleArrowClick}
-              onExitComplete={handleExitComplete}
-            />
+          {/* Viewport-filling Arrow Maze Canvas + Compact Progress & Zoom Footer */}
+          <div className="relative flex w-full flex-1 min-h-0 flex-col">
+            <div className="relative w-full flex-1 min-h-0">
+              <ArrowBoard
+                board={board}
+                clearedIds={clearedIds}
+                exitingAnims={exitingAnims}
+                errorPulse={errorPulse}
+                hintArrowId={hintArrowId}
+                disabled={status !== 'PLAYING' || isReplaying}
+                darkMode={prefs.darkMode}
+                containerRef={boardContainerRef}
+                transform={boardTransform}
+                onTransformChange={setBoardTransform}
+                onArrowClick={handleArrowClick}
+                onExitComplete={handleExitComplete}
+              />
+            </div>
 
-            <div className="relative z-30 mt-2.5 flex w-full items-center gap-3">
+            <div className="relative z-30 mt-1.5 flex w-full shrink-0 items-center gap-3 sm:mt-2.5">
               <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-800">
                 <div
                   className="h-full bg-slate-900 transition-transform duration-200 ease-out origin-left dark:bg-slate-100"

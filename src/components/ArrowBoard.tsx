@@ -41,6 +41,7 @@ interface ArrowBoardProps {
   hintArrowId: string | null;
   disabled: boolean;
   darkMode?: boolean;
+  containerRef?: React.RefObject<HTMLDivElement | null>;
   transform: BoardViewportTransform;
   onTransformChange: React.Dispatch<React.SetStateAction<BoardViewportTransform>>;
   onArrowClick: (arrow: ArrowEntity) => void;
@@ -432,12 +433,14 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   hintArrowId,
   disabled,
   darkMode = false,
+  containerRef: externalContainerRef,
   transform,
   onTransformChange,
   onArrowClick,
   onExitComplete,
 }) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const internalContainerRef = useRef<HTMLDivElement | null>(null);
+  const containerRef = externalContainerRef ?? internalContainerRef;
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragStateRef = useRef<{
     startX: number;
@@ -480,7 +483,25 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [onTransformChange]);
+  }, [containerRef, onTransformChange]);
+
+  // Keep pan offsets validly clamped when viewport resizes or rotates
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) return;
+      if (transformRef.current.scale > 1.001) {
+        onTransformChange((prev) => clampTransform(prev.scale, prev.panX, prev.panY, width, height));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [containerRef, onTransformChange]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
@@ -682,19 +703,20 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   return (
     <div
       ref={containerRef}
-      style={{ touchAction: 'none', aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
+      style={{ touchAction: 'none' }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
       onClickCapture={handleClickCapture}
-      className="relative z-20 w-full rounded-2xl border border-slate-200/90 bg-white shadow-[0_16px_44px_-16px_rgba(15,23,42,0.12)] transition-colors dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] select-none"
+      className="relative z-20 h-full w-full rounded-xl border border-slate-200/90 bg-white shadow-[0_16px_44px_-16px_rgba(15,23,42,0.12)] transition-colors dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] select-none sm:rounded-2xl"
     >
       {/* Layer 1: Clipped active board so zoomed lines stay cleanly inside frame */}
-      <div className="absolute inset-0 overflow-hidden rounded-2xl">
+      <div className="absolute inset-0 overflow-hidden rounded-xl sm:rounded-2xl">
         <div className="h-full w-full" style={transformStyle}>
           <svg
             viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
+            preserveAspectRatio="xMidYMid meet"
             className="h-full w-full"
             role="img"
             aria-label={`Arrow maze board with ${activeArrows.length} arrows remaining`}
@@ -785,12 +807,13 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       {/* Layer 2: Exiting arrows clipped to board vertically when zoomed so tails never bleed onto status bars */}
       <div
         className={`pointer-events-none absolute inset-0 ${
-          transform.scale > 1.001 ? 'overflow-hidden rounded-2xl' : 'overflow-visible'
+          transform.scale > 1.001 ? 'overflow-hidden rounded-xl sm:rounded-2xl' : 'overflow-visible'
         }`}
       >
         <div className="h-full w-full" style={transformStyle}>
           <svg
             viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
+            preserveAspectRatio="xMidYMid meet"
             overflow="visible"
             className="h-full w-full overflow-visible"
           >
