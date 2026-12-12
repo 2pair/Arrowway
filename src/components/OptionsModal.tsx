@@ -1,5 +1,5 @@
 import React from 'react';
-import { EyeOff, Heart, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { ExternalLink, EyeOff, Heart, Moon, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface OptionsModalProps {
@@ -175,6 +175,19 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           >
             Done
           </button>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+          <span>Open source · GNU AGPL-3.0</span>
+          <a
+            href="https://github.com/2pair/Arrowway"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-slate-900 hover:decoration-slate-900 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white dark:hover:decoration-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+          >
+            <span>github.com/2pair/Arrowway</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
         </div>
       </div>
     </div>

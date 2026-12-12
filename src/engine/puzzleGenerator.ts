@@ -3,7 +3,7 @@ import { ArrowEntity, DifficultyConfig, DifficultyId, Direction, GridCoord, Puzz
 export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
   classic: {
     id: 'classic',
-    label: 'Classic',
+    label: 'Nice',
     cols: 14,
     rows: 18,
     minLen: 2,
@@ -13,7 +13,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
   },
   twisted: {
     id: 'twisted',
-    label: 'Twisted',
+    label: 'Cool',
     cols: 20,
     rows: 26,
     minLen: 2,
@@ -23,7 +23,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
   },
   intricate: {
     id: 'intricate',
-    label: 'Intricate',
+    label: 'Groovy',
     cols: 28,
     rows: 36,
     minLen: 2,
@@ -33,7 +33,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
   },
   master: {
     id: 'master',
-    label: 'Master',
+    label: 'Gnarly',
     cols: 40,
     rows: 52,
     minLen: 2,
@@ -43,7 +43,7 @@ export const DIFFICULTY_CONFIGS: Record<DifficultyId, DifficultyConfig> = {
   },
   apex: {
     id: 'apex',
-    label: 'Apex',
+    label: 'Amazing',
     cols: 56,
     rows: 72,
     minLen: 2,

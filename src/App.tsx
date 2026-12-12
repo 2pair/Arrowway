@@ -149,6 +149,7 @@ export default function App() {
   const [optionsModalOpen, setOptionsModalOpen] = useState<boolean>(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState<boolean>(false);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
+  const [canResumeFromMenuBtn, setCanResumeFromMenuBtn] = useState<boolean>(false);
 
   const [clearedOrder, setClearedOrder] = useState<string[]>([]);
   const [exitingAnims, setExitingAnims] = useState<ActiveExitAnim[]>([]);
@@ -262,6 +263,7 @@ export default function App() {
       setHintArrowId(null);
       setBoardTransform({ scale: 1, panX: 0, panY: 0 });
       setStatus(nextStatus);
+      setCanResumeFromMenuBtn(false);
       setLivesRemaining(MAX_LIVES);
       setMistakes(0);
       setHintsUsed(0);
@@ -293,12 +295,31 @@ export default function App() {
    * and rapidly plays back every removed arrow in recorded order.
    */
   const handleStartOrResume = useCallback(() => {
+    setCanResumeFromMenuBtn(false);
     const save = prefs.activeSave;
     const matchesCurrent =
       save !== null && save.difficulty === board.difficulty && save.level === board.level;
 
-    if (!matchesCurrent || save.clearedOrder.length === 0) {
+    if (!matchesCurrent) {
       resetBoardProgress(board, 'PLAYING');
+      return;
+    }
+
+    if (save.clearedOrder.length === 0) {
+      cancelTimersAndReplay();
+      setClearedOrder([]);
+      setExitingAnims([]);
+      setErrorPulse(null);
+      setHintArrowId(null);
+      setBoardTransform({ scale: 1, panX: 0, panY: 0 });
+      setLivesRemaining(Math.max(1, save.livesRemaining));
+      setMistakes(save.mistakes);
+      setHintsUsed(save.hintsUsed);
+      setComboStreak(0);
+      setAccumulatedMs(save.elapsedMs);
+      setElapsedMs(save.elapsedMs);
+      setStartedAt(save.elapsedMs > 0 ? Date.now() : null);
+      setStatus('PLAYING');
       return;
     }
 
@@ -410,6 +431,7 @@ export default function App() {
       setElapsedMs(currentElapsed);
       setAccumulatedMs(currentElapsed);
       setStartedAt(null);
+      setCanResumeFromMenuBtn(true);
       saveInProgressSnapshot(
         board,
         fullOrder,
@@ -418,6 +440,8 @@ export default function App() {
         livesRemaining,
         currentElapsed
       );
+    } else {
+      setCanResumeFromMenuBtn(false);
     }
     setStatus('MENU');
   }, [
@@ -707,6 +731,23 @@ export default function App() {
     return Math.round((clearedIds.size / board.arrows.length) * 100);
   }, [clearedIds.size, board.arrows.length]);
 
+  const hasSavedProgress =
+    prefs.activeSave !== null &&
+    prefs.activeSave.difficulty === board.difficulty &&
+    prefs.activeSave.level === board.level &&
+    prefs.activeSave.clearedOrder.length > 0;
+  const canReturnToGame = status === 'MENU' && (hasSavedProgress || canResumeFromMenuBtn);
+
+  const handleMenuButtonClick = () => {
+    if (status === 'MENU') {
+      if (canReturnToGame) {
+        handleStartOrResume();
+      }
+      return;
+    }
+    handleReturnToMenu();
+  };
+
   return (
     <div className="relative flex min-h-dvh flex-col overflow-hidden bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
       {/* Clean 3-zone Top Bar */}
@@ -727,11 +768,15 @@ export default function App() {
           <div className="flex items-center">
             <button
               type="button"
-              onClick={handleReturnToMenu}
-              disabled={status === 'MENU'}
-              title="Main menu"
-              aria-label="Main menu"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 disabled:cursor-default dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer"
+              onClick={handleMenuButtonClick}
+              disabled={status === 'MENU' && !canReturnToGame}
+              title={canReturnToGame ? 'Return to game' : 'Main menu'}
+              aria-label={canReturnToGame ? 'Return to game' : 'Main menu'}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 disabled:cursor-default dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer ${
+                canReturnToGame
+                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                  : 'bg-white text-slate-700 dark:bg-slate-900 dark:text-slate-200'
+              }`}
             >
               <Menu className="h-4 w-4" />
             </button>
