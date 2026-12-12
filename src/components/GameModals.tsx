@@ -1,7 +1,8 @@
 import React from 'react';
-import { RotateCcw, ArrowRight, CheckCircle2, HeartCrack } from 'lucide-react';
+import { RotateCcw, ArrowRight, CheckCircle2, HeartCrack, ExternalLink } from 'lucide-react';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { DifficultyId, GameStatus } from '../types/game';
+import { ArtworkMetadata } from '../utils/artMode';
 
 interface GameModalsProps {
   status: GameStatus;
@@ -15,6 +16,7 @@ interface GameModalsProps {
   livesEnabled: boolean;
   livesRemaining: number;
   totalArrows: number;
+  artwork?: ArtworkMetadata | null;
   onNextLevel: () => void;
   onRetrySame: () => void;
   onMainMenu: () => void;
@@ -39,6 +41,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   livesEnabled,
   livesRemaining,
   totalArrows,
+  artwork = null,
   onNextLevel,
   onRetrySame,
   onMainMenu,
@@ -76,6 +79,23 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 ? `All ${totalArrows} arrows escaped on ${diffLabel}.`
                 : `You ran out of lives on ${diffLabel} Level ${level}.`}
             </p>
+            {isVictory && artwork && (
+              <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                <a
+                  href={artwork.artworkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-baseline gap-1 font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400"
+                >
+                  <span>{artwork.title}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0 self-center" aria-hidden="true" />
+                </a>
+                <span>
+                  {' '}— {artwork.artistDisplay}
+                  {artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}
+                </span>
+              </p>
+            )}
           </div>
         </div>
 

@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { ChevronLeft, ChevronRight, Layers, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Layers, Palette, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   ARROW_INK_COLOR,
   buildArrowTrack,
@@ -10,6 +10,7 @@ import {
 } from '../engine/geometry';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { ActivePuzzleSave, DifficultyId, DifficultyStats, PuzzleBoard } from '../types/game';
+import { ArtworkPuzzleData } from '../utils/artMode';
 import { formatDuration } from './GameModals';
 
 interface MainMenuProps {
@@ -21,11 +22,15 @@ interface MainMenuProps {
   livesEnabled: boolean;
   hideTimer: boolean;
   darkMode?: boolean;
+  artMode: boolean;
+  artData?: ArtworkPuzzleData | null;
+  artLoading?: boolean;
   onStartOrResume: () => void;
   onResetAndPlay: () => void;
   onSelectLevel: (level: number) => void;
   onOpenDifficulty: () => void;
   onOpenOptions: () => void;
+  onToggleArtMode: () => void;
 }
 
 export const MainMenu: React.FC<MainMenuProps> = ({
@@ -37,11 +42,15 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   livesEnabled,
   hideTimer,
   darkMode = false,
+  artMode,
+  artData = null,
+  artLoading = false,
   onStartOrResume,
   onResetAndPlay,
   onSelectLevel,
   onOpenDifficulty,
   onOpenOptions,
+  onToggleArtMode,
 }) => {
   const cfg = DIFFICULTY_CONFIGS[difficulty];
   const maxUnlockedLevel = (stats?.lastCompletedLevel ?? 0) + 1;
@@ -50,7 +59,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     activeSave !== null &&
     activeSave.difficulty === difficulty &&
     activeSave.level === level &&
-    activeSave.clearedOrder.length > 0;
+    activeSave.clearedOrder.length > 0 &&
+    activeSave.clearedOrder.length < board.arrows.length;
 
   const clearedSet = useMemo(() => {
     if (!hasInProgressSave || !activeSave) return new Set<string>();
@@ -63,21 +73,46 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     const cellSize = getCellCenter(0, 0, board.cols, board.rows).cellSize;
     const headPath = getArrowheadPath(cellSize);
     const missingItems: { id: string; strokeWidth: number; slice: ReturnType<typeof sliceArrowAtOffset> }[] = [];
-    const activeItems: { id: string; strokeWidth: number; slice: ReturnType<typeof sliceArrowAtOffset> }[] = [];
+    const activeItems: { id: string; strokeWidth: number; slice: ReturnType<typeof sliceArrowAtOffset>; color?: string }[] = [];
+    const revealedPixels: { key: string; x: number; y: number; fill: string }[] = [];
+    const activeArt = artMode && artData && artData.cols === board.cols && artData.rows === board.rows ? artData : null;
+    const arrowPalette = activeArt
+      ? darkMode
+        ? activeArt.arrowColorsDark
+        : activeArt.arrowColorsLight
+      : null;
+
+    const topLeft = getCellCenter(0, 0, board.cols, board.rows);
+    const originX = topLeft.x - cellSize * 0.5;
+    const originY = topLeft.y - cellSize * 0.5;
 
     for (const arrow of board.arrows) {
       const track = buildArrowTrack(arrow, board.cols, board.rows);
       const slice = sliceArrowAtOffset(track, 0);
       const item = { id: arrow.id, strokeWidth: track.strokeWidth, slice };
       if (clearedSet.has(arrow.id)) {
-        missingItems.push(item);
+        if (activeArt) {
+          for (const cell of arrow.cells) {
+            const fill = activeArt.cellColors[cell.r * board.cols + cell.c];
+            if (fill) {
+              revealedPixels.push({
+                key: `${cell.c},${cell.r}`,
+                x: originX + cell.c * cellSize,
+                y: originY + cell.r * cellSize,
+                fill,
+              });
+            }
+          }
+        } else {
+          missingItems.push(item);
+        }
       } else {
-        activeItems.push(item);
+        activeItems.push({ ...item, color: arrowPalette?.[arrow.id] });
       }
     }
 
-    return { headPath, missingItems, activeItems };
-  }, [board, clearedSet]);
+    return { headPath, missingItems, activeItems, revealedPixels, cellSize };
+  }, [board, clearedSet, artMode, artData, darkMode]);
 
   const remainingCount = board.arrows.length - clearedSet.size;
   const missingStroke = darkMode ? '#334155' : '#D1D5DB';
@@ -90,13 +125,23 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           {/* Miniature live preview of last played puzzle */}
           <div
             style={{ aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
-            className="mx-auto h-[28dvh] min-h-[130px] max-h-[250px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[54dvh] sm:max-h-[320px] sm:w-auto"
+            className="mx-auto h-[26dvh] min-h-[120px] max-h-[240px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[54dvh] sm:max-h-[320px] sm:w-auto"
           >
             <svg
               viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
               className="h-full w-full"
               aria-hidden="true"
             >
+              {previewPaths.revealedPixels.map((px) => (
+                <rect
+                  key={px.key}
+                  x={px.x}
+                  y={px.y}
+                  width={previewPaths.cellSize + 0.12}
+                  height={previewPaths.cellSize + 0.12}
+                  fill={px.fill}
+                />
+              ))}
               {previewPaths.missingItems.map((item) => (
                 <g key={item.id}>
                   <path
@@ -114,23 +159,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   />
                 </g>
               ))}
-              {previewPaths.activeItems.map((item) => (
-                <g key={item.id}>
-                  <path
-                    d={item.slice.pathD}
-                    fill="none"
-                    stroke={activeStroke}
-                    strokeWidth={item.strokeWidth}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d={previewPaths.headPath}
-                    fill={activeStroke}
-                    transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
-                  />
-                </g>
-              ))}
+              {previewPaths.activeItems.map((item) => {
+                const stroke = item.color ?? activeStroke;
+                return (
+                  <g key={item.id}>
+                    <path
+                      d={item.slice.pathD}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={item.strokeWidth}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={previewPaths.headPath}
+                      fill={stroke}
+                      transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
+                    />
+                  </g>
+                );
+              })}
             </svg>
           </div>
 
@@ -187,12 +235,58 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 )}
               </div>
 
-              <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 Click an arrow with a clear straight path to snake it off the screen.
               </p>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={artMode}
+                onClick={onToggleArtMode}
+                className={`mt-3 flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                  artMode
+                    ? 'border-slate-900/20 bg-slate-100/90 text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Palette
+                    className={`h-4 w-4 shrink-0 ${
+                      artMode ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Art Mode</div>
+                    <div
+                      className="truncate text-[11px] text-slate-500 dark:text-slate-400"
+                      title={
+                        artMode && artData
+                          ? `${artData.title} — ${artData.artistDisplay}${artData.dateDisplay ? ` · ${artData.dateDisplay}` : ''}`
+                          : undefined
+                      }
+                    >
+                      {artMode
+                        ? artLoading
+                          ? 'Loading artwork…'
+                          : artData
+                            ? `${artData.title} — ${artData.artistDisplay}${artData.dateDisplay ? ` · ${artData.dateDisplay}` : ''}`
+                            : 'Reveal artwork as arrows clear'
+                        : 'Reveal museum artwork as you clear'}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`font-mono-tabular shrink-0 text-xs font-semibold ${
+                    artMode ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  {artMode ? 'On' : 'Off'}
+                </span>
+              </button>
             </div>
 
-            <div className="mt-6 flex flex-col gap-2.5">
+            <div className="mt-4 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={onStartOrResume}

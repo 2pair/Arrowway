@@ -62,6 +62,7 @@ export interface SavedPreferences {
   hideErrors: boolean;
   soundEnabled: boolean;
   darkMode: boolean;
+  artMode: boolean;
   streak: number;
   statsByDifficulty: Record<DifficultyId, DifficultyStats>;
   activeSave: ActivePuzzleSave | null;

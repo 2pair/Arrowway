@@ -13,6 +13,13 @@ import {
   getCellCenter,
   sliceArrowAtOffset,
 } from '../src/engine/geometry';
+import {
+  buildArtworkColorsFromPixels,
+  computeCenterCropRect,
+  computeMosaicPixelDelayMs,
+  deriveArtSeedIds,
+  PIXEL_FADE_DURATION_MS,
+} from '../src/utils/artMode';
 
 test('all difficulty boards generate valid, contiguous, deterministic, 100%-solvable mazes', () => {
   for (const diff of DIFFICULTY_ORDER) {
@@ -83,4 +90,64 @@ test('geometry keeps cells square on rectangular boards and builds valid arrow t
   assert.ok(track.bodyLength > 0);
   const slice = sliceArrowAtOffset(track, 0);
   assert.ok(slice.pathD.startsWith('M '));
+});
+
+test('artMode derives deterministic bounded seed IDs, center crops to grid aspect, and assigns cell/arrow colors', () => {
+  const totalArtworks = 133418;
+  const idsA = deriveArtSeedIds('classic:level:3', totalArtworks, 12);
+  const idsB = deriveArtSeedIds('classic:level:3', totalArtworks, 12);
+  const idsOther = deriveArtSeedIds('classic:level:4', totalArtworks, 12);
+
+  assert.deepEqual(idsA, idsB);
+  assert.notDeepEqual(idsA, idsOther);
+  assert.equal(idsA.length, 12);
+  for (const id of idsA) {
+    assert.ok(id >= 1 && id <= totalArtworks, `ID ${id} must be within [1, ${totalArtworks}]`);
+  }
+
+  // Wide landscape image cropped to tall 14x24 portrait grid
+  const wideCrop = computeCenterCropRect(1600, 900, 14, 24);
+  assert.equal(wideCrop.sy, 0);
+  assert.equal(wideCrop.sh, 900);
+  assert.ok(Math.abs((wideCrop.sw / wideCrop.sh) - (14 / 24)) < 1e-6);
+  assert.ok(Math.abs(wideCrop.sx - (1600 - wideCrop.sw) / 2) < 1e-6);
+
+  // Very tall image cropped to 14x24 grid
+  const tallCrop = computeCenterCropRect(400, 1200, 14, 24);
+  assert.equal(tallCrop.sx, 0);
+  assert.equal(tallCrop.sw, 400);
+  assert.ok(Math.abs((tallCrop.sw / tallCrop.sh) - (14 / 24)) < 1e-6);
+
+  // Pixel color & per-arrow color assignment
+  const board = generatePuzzle('classic', 1);
+  const rgba = new Uint8ClampedArray(board.cols * board.rows * 4);
+  for (let i = 0; i < board.cols * board.rows; i++) {
+    rgba[i * 4] = (i * 17) % 256;
+    rgba[i * 4 + 1] = (i * 31) % 256;
+    rgba[i * 4 + 2] = (i * 53) % 256;
+    rgba[i * 4 + 3] = 255;
+  }
+
+  const { cellColors, arrowColorsLight, arrowColorsDark } = buildArtworkColorsFromPixels(
+    rgba,
+    board.arrows,
+    board.cols,
+    board.rows
+  );
+
+  assert.equal(cellColors.length, board.cols * board.rows);
+  assert.equal(cellColors[0], 'rgb(0, 0, 0)');
+  assert.equal(cellColors[1], 'rgb(17, 31, 53)');
+
+  for (const arrow of board.arrows) {
+    assert.ok(arrowColorsLight[arrow.id]?.startsWith('rgb('));
+    assert.ok(arrowColorsDark[arrow.id]?.startsWith('rgb('));
+  }
+
+  // Tail-to-head staggered mosaic fade timing with overlapping fades
+  assert.equal(computeMosaicPixelDelayMs(0, 5), 0);
+  const step01 = computeMosaicPixelDelayMs(1, 5) - computeMosaicPixelDelayMs(0, 5);
+  assert.ok(step01 > 0 && step01 < PIXEL_FADE_DURATION_MS, 'adjacent pixels should overlap while fading');
+  assert.ok(computeMosaicPixelDelayMs(4, 5) > computeMosaicPixelDelayMs(3, 5));
+  assert.ok(computeMosaicPixelDelayMs(24, 25) <= 520);
 });

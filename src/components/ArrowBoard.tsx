@@ -12,6 +12,11 @@ import {
 } from '../engine/geometry';
 import { DIR_DELTA } from '../engine/puzzleGenerator';
 import { ArrowEntity, GridCoord, PuzzleBoard } from '../types/game';
+import {
+  ArtworkPuzzleData,
+  computeMosaicPixelDelayMs,
+  PIXEL_FADE_DURATION_MS,
+} from '../utils/artMode';
 
 export interface ActiveErrorPulse {
   key: number;
@@ -41,6 +46,8 @@ export interface ArrowBoardProps {
   hintArrowId: string | null;
   disabled: boolean;
   darkMode?: boolean;
+  artData?: ArtworkPuzzleData | null;
+  showOriginalArt?: boolean;
   containerRef?: React.RefObject<HTMLDivElement | null>;
   transform: BoardViewportTransform;
   onTransformChange: React.Dispatch<React.SetStateAction<BoardViewportTransform>>;
@@ -479,6 +486,8 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   hintArrowId,
   disabled,
   darkMode = false,
+  artData = null,
+  showOriginalArt = false,
   containerRef: externalContainerRef,
   transform,
   onTransformChange,
@@ -776,6 +785,108 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     [board.arrows, clearedIds]
   );
 
+  const matchingArt =
+    artData && artData.cols === board.cols && artData.rows === board.rows ? artData : null;
+  const arrowColors = matchingArt
+    ? darkMode
+      ? matchingArt.arrowColorsDark
+      : matchingArt.arrowColorsLight
+    : null;
+
+  const lastBoardIdRef = useRef<string>(board.id);
+  const activePixelFadesRef = useRef<Map<string, { startedAt: number; arrow: ArrowEntity }>>(
+    new Map()
+  );
+  const completedPixelFadesRef = useRef<Set<string>>(new Set());
+  const pixelRectRefs = useRef<Map<string, SVGRectElement>>(new Map());
+
+  if (lastBoardIdRef.current !== board.id || clearedIds.size === 0 || !matchingArt) {
+    lastBoardIdRef.current = board.id;
+    activePixelFadesRef.current.clear();
+    completedPixelFadesRef.current.clear();
+  }
+
+  if (matchingArt) {
+    for (const anim of exitingAnims) {
+      if (
+        !activePixelFadesRef.current.has(anim.arrow.id) &&
+        !completedPixelFadesRef.current.has(anim.arrow.id)
+      ) {
+        activePixelFadesRef.current.set(anim.arrow.id, {
+          startedAt: anim.startedAt,
+          arrow: anim.arrow,
+        });
+      }
+    }
+  }
+
+  const revealedPixels = useMemo(() => {
+    if (!matchingArt) return [];
+    const items: { key: string; x: number; y: number; fill: string }[] = [];
+    for (const arrow of board.arrows) {
+      if (!clearedIds.has(arrow.id)) continue;
+      for (let idx = 0; idx < arrow.cells.length; idx++) {
+        const cell = arrow.cells[idx];
+        const fill = matchingArt.cellColors[cell.r * board.cols + cell.c];
+        if (fill) {
+          items.push({
+            key: `${cell.c},${cell.r}`,
+            x: gridLayout.originX + cell.c * gridLayout.cellSize,
+            y: gridLayout.originY + cell.r * gridLayout.cellSize,
+            fill,
+          });
+        }
+      }
+    }
+    return items;
+  }, [matchingArt, board.arrows, board.cols, clearedIds, gridLayout.originX, gridLayout.originY, gridLayout.cellSize]);
+
+  useLayoutEffect(() => {
+    if (!matchingArt || activePixelFadesRef.current.size === 0) return;
+
+    let rafId = 0;
+
+    const applyFrame = (now: number) => {
+      activePixelFadesRef.current.forEach((fade, arrowId) => {
+        const cells = fade.arrow.cells;
+        const cellCount = cells.length;
+        let allDone = true;
+
+        for (let idx = 0; idx < cellCount; idx++) {
+          const cell = cells[idx];
+          const el = pixelRectRefs.current.get(`${cell.c},${cell.r}`);
+          const delay = computeMosaicPixelDelayMs(idx, cellCount);
+          const raw = (now - fade.startedAt - delay) / PIXEL_FADE_DURATION_MS;
+          const progress = Math.min(1, Math.max(0, raw));
+          if (progress < 1) {
+            allDone = false;
+          }
+          if (el) {
+            const eased = 1 - Math.pow(1 - progress, 2);
+            el.setAttribute('opacity', eased.toFixed(3));
+          }
+        }
+
+        if (allDone) {
+          activePixelFadesRef.current.delete(arrowId);
+          completedPixelFadesRef.current.add(arrowId);
+        }
+      });
+
+      if (activePixelFadesRef.current.size > 0) {
+        rafId = requestAnimationFrame(applyFrame);
+      }
+    };
+
+    applyFrame(performance.now());
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [matchingArt, revealedPixels, exitingAnims]);
+
+  const shouldMountOriginalImage =
+    matchingArt !== null && (showOriginalArt || activeArrows.length <= 6);
+
   const activeViewBox = useMemo(() => {
     const { width: w, height: h } = containerSize;
     if (w <= 0 || h <= 0) {
@@ -839,6 +950,41 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
               aria-hidden="true"
             />
 
+            {revealedPixels.length > 0 && (
+              <g aria-hidden="true" className="pointer-events-none">
+                {revealedPixels.map((px) => (
+                  <rect
+                    key={px.key}
+                    ref={(el) => {
+                      if (el) {
+                        pixelRectRefs.current.set(px.key, el);
+                      } else {
+                        pixelRectRefs.current.delete(px.key);
+                      }
+                    }}
+                    x={px.x}
+                    y={px.y}
+                    width={gridLayout.cellSize + 0.08}
+                    height={gridLayout.cellSize + 0.08}
+                    fill={px.fill}
+                  />
+                ))}
+              </g>
+            )}
+
+            {shouldMountOriginalImage && matchingArt && (
+              <image
+                href={matchingArt.imageUrl}
+                x={gridLayout.originX}
+                y={gridLayout.originY}
+                width={gridLayout.width}
+                height={gridLayout.height}
+                preserveAspectRatio="xMidYMid slice"
+                className="pointer-events-none transition-opacity duration-700 ease-out"
+                style={{ opacity: showOriginalArt ? 1 : 0 }}
+              />
+            )}
+
             {hintGuide && (
               <line
                 x1={hintGuide.x1}
@@ -870,7 +1016,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
                   isBlockingFlash={errorPulse?.blockingArrowId === arrow.id}
                   errorEvent={errorPulse?.arrowId === arrow.id ? errorPulse : null}
                   disabled={disabled}
-                  inkColor={inkColor}
+                  inkColor={arrowColors?.[arrow.id] ?? inkColor}
                   hoverColor={hoverColor}
                   errorColor={errorColor}
                   blockingColor={blockingColor}
@@ -920,7 +1066,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
                 rest={rest}
                 arrowheadPath={arrowheadPath}
                 startedAt={anim.startedAt}
-                inkColor={inkColor}
+                inkColor={arrowColors?.[anim.arrow.id] ?? inkColor}
                 onComplete={onExitComplete}
               />
             );
