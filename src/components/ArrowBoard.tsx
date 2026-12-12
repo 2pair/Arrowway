@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ARROW_INK_COLOR,
   ARROW_INK_HOVER,
@@ -33,7 +33,7 @@ export interface BoardViewportTransform {
   panY: number;
 }
 
-interface ArrowBoardProps {
+export interface ArrowBoardProps {
   board: PuzzleBoard;
   clearedIds: Set<string>;
   exitingAnims: ActiveExitAnim[];
@@ -44,6 +44,7 @@ interface ArrowBoardProps {
   containerRef?: React.RefObject<HTMLDivElement | null>;
   transform: BoardViewportTransform;
   onTransformChange: React.Dispatch<React.SetStateAction<BoardViewportTransform>>;
+  onMaxZoomChange?: (maxZoom: number) => void;
   onArrowClick: (arrow: ArrowEntity) => void;
   onExitComplete: (arrowId: string) => void;
 }
@@ -56,25 +57,70 @@ interface RestSlice {
 }
 
 export const MIN_ZOOM = 1;
-export const MAX_ZOOM = 8;
+export const DEFAULT_MAX_ZOOM = 8;
+export const MAX_ZOOM_CAP = 32;
+export const TARGET_MAX_CELL_PX = 68;
+
+export function getMaxZoom(
+  boardCols: number,
+  boardRows: number,
+  containerWidth: number,
+  containerHeight: number
+): number {
+  if (containerWidth <= 0 || containerHeight <= 0) return DEFAULT_MAX_ZOOM;
+  const vb = getBoardViewBox(boardCols, boardRows);
+  const baseFitScale = Math.min(containerWidth / vb.width, containerHeight / vb.height);
+  const baseCellPx = vb.cellSize * baseFitScale;
+  if (baseCellPx <= 0) return DEFAULT_MAX_ZOOM;
+  return Math.min(MAX_ZOOM_CAP, Math.max(DEFAULT_MAX_ZOOM, TARGET_MAX_CELL_PX / baseCellPx));
+}
 
 export function clampTransform(
   scale: number,
   panX: number,
   panY: number,
   width: number,
-  height: number
+  height: number,
+  maxScale = DEFAULT_MAX_ZOOM,
+  puzzleViewBox?: { width: number; height: number }
 ): BoardViewportTransform {
-  const clampedScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, scale));
+  const clampedScale = Math.min(maxScale, Math.max(MIN_ZOOM, scale));
   if (clampedScale <= 1.001 || width <= 0 || height <= 0) {
     return { scale: 1, panX: 0, panY: 0 };
   }
-  const minX = width * (1 - clampedScale);
-  const minY = height * (1 - clampedScale);
+
+  if (!puzzleViewBox || puzzleViewBox.width <= 0 || puzzleViewBox.height <= 0) {
+    const minX = width * (1 - clampedScale);
+    const minY = height * (1 - clampedScale);
+    return {
+      scale: clampedScale,
+      panX: Math.min(0, Math.max(minX, panX)),
+      panY: Math.min(0, Math.max(minY, panY)),
+    };
+  }
+
+  const baseFitScale = Math.min(width / puzzleViewBox.width, height / puzzleViewBox.height);
+  const puzzleW = puzzleViewBox.width * baseFitScale;
+  const puzzleH = puzzleViewBox.height * baseFitScale;
+  const pLeft = (width - puzzleW) / 2;
+  const pRight = pLeft + puzzleW;
+  const pTop = (height - puzzleH) / 2;
+  const pBottom = pTop + puzzleH;
+
+  const clampedPanX =
+    puzzleW * clampedScale <= width
+      ? (width * (1 - clampedScale)) / 2
+      : Math.min(-pLeft * clampedScale, Math.max(width - pRight * clampedScale, panX));
+
+  const clampedPanY =
+    puzzleH * clampedScale <= height
+      ? (height * (1 - clampedScale)) / 2
+      : Math.min(-pTop * clampedScale, Math.max(height - pBottom * clampedScale, panY));
+
   return {
     scale: clampedScale,
-    panX: Math.min(0, Math.max(minX, panX)),
-    panY: Math.min(0, Math.max(minY, panY)),
+    panX: clampedPanX,
+    panY: clampedPanY,
   };
 }
 
@@ -436,11 +482,16 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   containerRef: externalContainerRef,
   transform,
   onTransformChange,
+  onMaxZoomChange,
   onArrowClick,
   onExitComplete,
 }) => {
   const internalContainerRef = useRef<HTMLDivElement | null>(null);
   const containerRef = externalContainerRef ?? internalContainerRef;
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragStateRef = useRef<{
     startX: number;
@@ -456,6 +507,16 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const transformRef = useRef(transform);
   transformRef.current = transform;
 
+  const viewBox = useMemo(() => getBoardViewBox(board.cols, board.rows), [board.cols, board.rows]);
+  const maxZoom = useMemo(
+    () => getMaxZoom(board.cols, board.rows, containerSize.width, containerSize.height),
+    [board.cols, board.rows, containerSize.width, containerSize.height]
+  );
+
+  useEffect(() => {
+    onMaxZoomChange?.(maxZoom);
+  }, [maxZoom, onMaxZoomChange]);
+
   // Attach non-passive wheel listener for trackpad pinch (ctrlKey) & scroll zoom around cursor
   useEffect(() => {
     const el = containerRef.current;
@@ -466,42 +527,58 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
+      const curMaxZoom = getMaxZoom(board.cols, board.rows, rect.width, rect.height);
       const cursorX = e.clientX - rect.left;
       const cursorY = e.clientY - rect.top;
       const sensitivity = e.ctrlKey ? 0.012 : 0.0022;
       const factor = Math.exp(-e.deltaY * sensitivity);
 
       onTransformChange((prev) => {
-        const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, prev.scale * factor));
+        const nextScale = Math.min(curMaxZoom, Math.max(MIN_ZOOM, prev.scale * factor));
         const bx = (cursorX - prev.panX) / prev.scale;
         const by = (cursorY - prev.panY) / prev.scale;
         const nextPanX = cursorX - bx * nextScale;
         const nextPanY = cursorY - by * nextScale;
-        return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height);
+        return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height, curMaxZoom, viewBox);
       });
     };
 
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [containerRef, onTransformChange]);
+  }, [containerRef, onTransformChange, board.cols, board.rows, viewBox]);
 
-  // Keep pan offsets validly clamped when viewport resizes or rotates
-  useEffect(() => {
+  // Measure container and keep pan offsets validly clamped when viewport resizes or rotates
+  useLayoutEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el) return;
 
+    const updateSize = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return;
+      setContainerSize((prev) =>
+        Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+          ? prev
+          : { width, height }
+      );
+      if (transformRef.current.scale > 1.001) {
+        const curMaxZoom = getMaxZoom(board.cols, board.rows, width, height);
+        onTransformChange((prev) =>
+          clampTransform(prev.scale, prev.panX, prev.panY, width, height, curMaxZoom, viewBox)
+        );
+      }
+    };
+
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      const { width, height } = entry.contentRect;
-      if (width <= 0 || height <= 0) return;
-      if (transformRef.current.scale > 1.001) {
-        onTransformChange((prev) => clampTransform(prev.scale, prev.panX, prev.panY, width, height));
-      }
+      updateSize(entry.contentRect.width, entry.contentRect.height);
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [containerRef, onTransformChange]);
+  }, [containerRef, onTransformChange, board.cols, board.rows, viewBox]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = containerRef.current;
@@ -555,6 +632,8 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
 
     const pts = Array.from(pointersRef.current.values()) as { x: number; y: number }[];
 
+    const curMaxZoom = getMaxZoom(board.cols, board.rows, rect.width, rect.height);
+
     if (pts.length >= 2) {
       suppressNextClickRef.current = true;
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -567,12 +646,12 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       ds.lastMidY = midY;
 
       onTransformChange((prev) => {
-        const nextScale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetScale));
+        const nextScale = Math.min(curMaxZoom, Math.max(MIN_ZOOM, targetScale));
         const bx = (prevMidX - prev.panX) / prev.scale;
         const by = (prevMidY - prev.panY) / prev.scale;
         const nextPanX = midX - bx * nextScale;
         const nextPanY = midY - by * nextScale;
-        return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height);
+        return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height, curMaxZoom, viewBox);
       });
     } else if (pts.length === 1 && transformRef.current.scale > 1.001) {
       const dx = pts[0].x - ds.lastX;
@@ -584,7 +663,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       if (totalDist > 6) {
         suppressNextClickRef.current = true;
         onTransformChange((prev) =>
-          clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height)
+          clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height, curMaxZoom, viewBox)
         );
       }
     }
@@ -655,8 +734,6 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const sampleCellSize = gridLayout.cellSize;
   const arrowheadPath = useMemo(() => getArrowheadPath(sampleCellSize), [sampleCellSize]);
 
-  const viewBox = useMemo(() => getBoardViewBox(board.cols, board.rows), [board.cols, board.rows]);
-
   const hintGuide = useMemo(() => {
     if (hintArrowId === null || clearedIds.has(hintArrowId)) return null;
     const arrow = board.arrows.find((a) => a.id === hintArrowId);
@@ -694,11 +771,27 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const hintColor = darkMode ? '#60A5FA' : '#2563EB';
   const dotColor = darkMode ? '#243145' : '#E2E8F0';
 
-  const activeArrows = board.arrows.filter((a) => !clearedIds.has(a.id));
-  const transformStyle: React.CSSProperties = {
-    transformOrigin: '0 0',
-    transform: `translate3d(${transform.panX.toFixed(2)}px, ${transform.panY.toFixed(2)}px, 0) scale(${transform.scale.toFixed(4)})`,
-  };
+  const activeArrows = useMemo(
+    () => board.arrows.filter((a) => !clearedIds.has(a.id)),
+    [board.arrows, clearedIds]
+  );
+
+  const activeViewBox = useMemo(() => {
+    const { width: w, height: h } = containerSize;
+    if (w <= 0 || h <= 0) {
+      return `0 0 ${viewBox.width} ${viewBox.height}`;
+    }
+    const baseFitScale = Math.min(w / viewBox.width, h / viewBox.height);
+    const fitW = w / baseFitScale;
+    const fitH = h / baseFitScale;
+    const originX = (viewBox.width - fitW) / 2;
+    const originY = (viewBox.height - fitH) / 2;
+    const vx = originX + (-transform.panX / transform.scale) / baseFitScale;
+    const vy = originY + (-transform.panY / transform.scale) / baseFitScale;
+    const vw = fitW / transform.scale;
+    const vh = fitH / transform.scale;
+    return `${vx.toFixed(3)} ${vy.toFixed(3)} ${vw.toFixed(3)} ${vh.toFixed(3)}`;
+  }, [containerSize, viewBox.width, viewBox.height, transform.panX, transform.panY, transform.scale]);
 
   return (
     <div
@@ -711,16 +804,15 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       onClickCapture={handleClickCapture}
       className="relative z-20 h-full w-full rounded-xl border border-slate-200/90 bg-white shadow-[0_16px_44px_-16px_rgba(15,23,42,0.12)] transition-colors dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] select-none sm:rounded-2xl"
     >
-      {/* Layer 1: Clipped active board so zoomed lines stay cleanly inside frame */}
+      {/* Layer 1: Native SVG viewBox zoom so vector paths stay sharp at any magnification */}
       <div className="absolute inset-0 overflow-hidden rounded-xl sm:rounded-2xl">
-        <div className="h-full w-full" style={transformStyle}>
-          <svg
-            viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
-            preserveAspectRatio="xMidYMid meet"
-            className="h-full w-full"
-            role="img"
-            aria-label={`Arrow maze board with ${activeArrows.length} arrows remaining`}
-          >
+        <svg
+          viewBox={activeViewBox}
+          preserveAspectRatio="xMidYMid meet"
+          className="h-full w-full"
+          role="img"
+          aria-label={`Arrow maze board with ${activeArrows.length} arrows remaining`}
+        >
             <defs>
               <pattern
                 id="arrowway-grid-dots"
@@ -801,7 +893,6 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
               />
             )}
           </svg>
-        </div>
       </div>
 
       {/* Layer 2: Exiting arrows clipped to board vertically when zoomed so tails never bleed onto status bars */}
@@ -810,33 +901,31 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
           transform.scale > 1.001 ? 'overflow-hidden rounded-xl sm:rounded-2xl' : 'overflow-visible'
         }`}
       >
-        <div className="h-full w-full" style={transformStyle}>
-          <svg
-            viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
-            preserveAspectRatio="xMidYMid meet"
-            overflow="visible"
-            className="h-full w-full overflow-visible"
-          >
-            {exitingAnims.map((anim) => {
-              const track = tracksById.get(anim.arrow.id);
-              const rest = restSlices.get(anim.arrow.id);
-              if (!track || !rest) return null;
+        <svg
+          viewBox={activeViewBox}
+          preserveAspectRatio="none"
+          overflow="visible"
+          className="h-full w-full overflow-visible"
+        >
+          {exitingAnims.map((anim) => {
+            const track = tracksById.get(anim.arrow.id);
+            const rest = restSlices.get(anim.arrow.id);
+            if (!track || !rest) return null;
 
-              return (
-                <ExitingArrow
-                  key={`exit-${anim.arrow.id}`}
-                  arrow={anim.arrow}
-                  track={track}
-                  rest={rest}
-                  arrowheadPath={arrowheadPath}
-                  startedAt={anim.startedAt}
-                  inkColor={inkColor}
-                  onComplete={onExitComplete}
-                />
-              );
-            })}
-          </svg>
-        </div>
+            return (
+              <ExitingArrow
+                key={`exit-${anim.arrow.id}`}
+                arrow={anim.arrow}
+                track={track}
+                rest={rest}
+                arrowheadPath={arrowheadPath}
+                startedAt={anim.startedAt}
+                inkColor={inkColor}
+                onComplete={onExitComplete}
+              />
+            );
+          })}
+        </svg>
       </div>
     </div>
   );

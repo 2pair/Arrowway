@@ -13,12 +13,15 @@ import {
   ArrowBoard,
   BoardViewportTransform,
   clampTransform,
+  DEFAULT_MAX_ZOOM,
+  getMaxZoom,
 } from './components/ArrowBoard';
 import { ConfirmResetModal } from './components/ConfirmResetModal';
 import { DifficultyModal } from './components/DifficultyModal';
 import { formatDuration, GameModals } from './components/GameModals';
 import { MainMenu } from './components/MainMenu';
 import { OptionsModal } from './components/OptionsModal';
+import { getBoardViewBox } from './engine/geometry';
 import {
   buildCellMap,
   DIFFICULTY_CONFIGS,
@@ -159,6 +162,7 @@ export default function App() {
     panX: 0,
     panY: 0,
   });
+  const [maxZoom, setMaxZoom] = useState<number>(DEFAULT_MAX_ZOOM);
 
   const [livesRemaining, setLivesRemaining] = useState<number>(MAX_LIVES);
   const [heartShakeKey, setHeartShakeKey] = useState<number>(0);
@@ -175,6 +179,11 @@ export default function App() {
   const replayFullOrderRef = useRef<string[] | null>(null);
   const errorKeyCounter = useRef<number>(1);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(() =>
+    typeof window !== 'undefined'
+      ? Math.round(window.visualViewport?.height ?? window.innerHeight)
+      : null
+  );
 
   const clearedIds = useMemo(() => new Set(clearedOrder), [clearedOrder]);
 
@@ -214,6 +223,42 @@ export default function App() {
     }, 250);
     return () => window.clearInterval(interval);
   }, [status, isReplaying, startedAt, accumulatedMs]);
+
+  useEffect(() => {
+    const syncViewport = () => {
+      if (window.scrollX !== 0 || window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      const nextHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+      if (nextHeight > 0) {
+        setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+      }
+    };
+
+    let rotateTimer1: number | null = null;
+    let rotateTimer2: number | null = null;
+    const handleOrientationChange = () => {
+      syncViewport();
+      if (rotateTimer1 !== null) window.clearTimeout(rotateTimer1);
+      if (rotateTimer2 !== null) window.clearTimeout(rotateTimer2);
+      rotateTimer1 = window.setTimeout(syncViewport, 160);
+      rotateTimer2 = window.setTimeout(syncViewport, 360);
+    };
+
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewport);
+
+    return () => {
+      if (rotateTimer1 !== null) window.clearTimeout(rotateTimer1);
+      if (rotateTimer2 !== null) window.clearTimeout(rotateTimer2);
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      vv?.removeEventListener('resize', syncViewport);
+    };
+  }, []);
 
   useEffect(() => {
     return () => cancelTimersAndReplay();
@@ -456,19 +501,32 @@ export default function App() {
     livesRemaining,
   ]);
 
-  const handleZoomStep = useCallback((factor: number) => {
-    const rect = boardContainerRef.current?.getBoundingClientRect();
-    const boardW = rect && rect.width > 0 ? rect.width : window.innerWidth - 24;
-    const boardH = rect && rect.height > 0 ? rect.height : Math.max(240, window.innerHeight - 170);
-    setBoardTransform((prev) => {
-      const nextScale = prev.scale * factor;
-      const cx = boardW / 2;
-      const cy = boardH / 2;
-      const bx = (cx - prev.panX) / prev.scale;
-      const by = (cy - prev.panY) / prev.scale;
-      return clampTransform(nextScale, cx - bx * nextScale, cy - by * nextScale, boardW, boardH);
-    });
-  }, []);
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      const rect = boardContainerRef.current?.getBoundingClientRect();
+      const boardW = rect && rect.width > 0 ? rect.width : window.innerWidth - 24;
+      const boardH = rect && rect.height > 0 ? rect.height : Math.max(240, window.innerHeight - 170);
+      const vb = getBoardViewBox(board.cols, board.rows);
+      const curMaxZoom = getMaxZoom(board.cols, board.rows, boardW, boardH);
+      setBoardTransform((prev) => {
+        const nextScale = prev.scale * factor;
+        const cx = boardW / 2;
+        const cy = boardH / 2;
+        const bx = (cx - prev.panX) / prev.scale;
+        const by = (cy - prev.panY) / prev.scale;
+        return clampTransform(
+          nextScale,
+          cx - bx * nextScale,
+          cy - by * nextScale,
+          boardW,
+          boardH,
+          curMaxZoom,
+          vb
+        );
+      });
+    },
+    [board.cols, board.rows]
+  );
 
   const goToLevel = useCallback(
     (targetDifficulty: DifficultyId, targetLevel: number, stayInMenu = false) => {
@@ -736,10 +794,18 @@ export default function App() {
   };
 
   return (
-    <div className="relative flex h-dvh flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100">
+    <div
+      style={{
+        height: viewportHeight ? `${viewportHeight}px` : '100%',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+      }}
+      className="fixed inset-x-0 top-0 flex flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100"
+    >
       {/* Clean 3-zone Top Bar */}
       <header className="relative z-30 shrink-0 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="flex w-full items-center justify-between gap-6 px-3 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex w-full items-center justify-between gap-6 px-3 py-2 sm:px-6 sm:py-2.5">
           <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
             Arrowway
           </span>
@@ -881,6 +947,7 @@ export default function App() {
                 containerRef={boardContainerRef}
                 transform={boardTransform}
                 onTransformChange={setBoardTransform}
+                onMaxZoomChange={setMaxZoom}
                 onArrowClick={handleArrowClick}
                 onExitComplete={handleExitComplete}
               />
@@ -905,19 +972,16 @@ export default function App() {
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setBoardTransform({ scale: 1, panX: 0, panY: 0 })}
-                  disabled={boardTransform.scale <= 1.01}
-                  title="Reset zoom"
-                  className="font-mono-tabular px-1.5 text-[11px] font-semibold text-slate-700 hover:text-slate-900 disabled:text-slate-400 dark:text-slate-200 dark:hover:text-white dark:disabled:text-slate-500 cursor-pointer disabled:cursor-default whitespace-nowrap"
+                <span
+                  aria-live="polite"
+                  className="font-mono-tabular select-none px-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
                 >
                   {boardTransform.scale.toFixed(1)}×
-                </button>
+                </span>
                 <button
                   type="button"
                   onClick={() => handleZoomStep(1.35)}
-                  disabled={boardTransform.scale >= 7.95}
+                  disabled={boardTransform.scale >= maxZoom - 0.05}
                   aria-label="Zoom in"
                   title="Zoom in (or pinch / scroll)"
                   className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"

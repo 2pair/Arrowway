@@ -84,13 +84,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const activeStroke = darkMode ? '#F1F5F9' : ARROW_INK_COLOR;
 
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col items-center justify-center overflow-hidden overscroll-none touch-none px-4 py-3 sm:px-6 sm:py-6">
-      <div className="w-full rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_16px_44px_-16px_rgba(15,23,42,0.10)] dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] sm:p-8">
+    <main className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col items-center justify-center overflow-hidden overscroll-none touch-none px-4 py-3 sm:px-6 sm:py-4">
+      <div className="max-h-full w-full overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_16px_44px_-16px_rgba(15,23,42,0.10)] dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
           {/* Miniature live preview of last played puzzle */}
           <div
             style={{ aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
-            className="mx-auto h-[28dvh] min-h-[140px] max-h-[260px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-auto sm:max-h-[58dvh] sm:w-52"
+            className="mx-auto h-[28dvh] min-h-[130px] max-h-[250px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[54dvh] sm:max-h-[320px] sm:w-auto"
           >
             <svg
               viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
