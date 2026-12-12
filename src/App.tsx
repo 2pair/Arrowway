@@ -788,6 +788,7 @@ export default function App() {
     prefs.activeSave.level === board.level &&
     prefs.activeSave.clearedOrder.length > 0;
   const canReturnToGame = status === 'MENU' && (hasSavedProgress || canResumeFromMenuBtn);
+  const showMenuButton = status !== 'MENU' || canReturnToGame;
 
   const handleMenuButtonClick = () => {
     if (status === 'MENU') {
@@ -824,21 +825,22 @@ export default function App() {
             <span>{currentConfig.cols}×{currentConfig.rows}</span>
           </div>
 
-          <div className="flex items-center">
-            <button
-              type="button"
-              onClick={handleMenuButtonClick}
-              disabled={status === 'MENU' && !canReturnToGame}
-              title={canReturnToGame ? 'Return to game' : 'Main menu'}
-              aria-label={canReturnToGame ? 'Return to game' : 'Main menu'}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 disabled:cursor-default dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer ${
-                canReturnToGame
-                  ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                  : 'bg-white text-slate-700 dark:bg-slate-900 dark:text-slate-200'
-              }`}
-            >
-              <Menu className="h-4 w-4" />
-            </button>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-end">
+            {showMenuButton && (
+              <button
+                type="button"
+                onClick={handleMenuButtonClick}
+                title={canReturnToGame ? 'Return to game' : 'Main menu'}
+                aria-label={canReturnToGame ? 'Return to game' : 'Main menu'}
+                className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer ${
+                  canReturnToGame
+                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
+                    : 'bg-white text-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                }`}
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
       </header>
