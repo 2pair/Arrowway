@@ -1418,10 +1418,14 @@ export default function App() {
 
   return (
     <div
-      style={{
-        height: isStandalonePWA ? '100%' : viewportHeight ? `${viewportHeight}px` : '100%',
-      }}
-      className="fixed inset-x-0 top-0 flex flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100"
+      style={
+        !isStandalonePWA && viewportHeight
+          ? { height: `${viewportHeight}px` }
+          : undefined
+      }
+      className={`fixed inset-x-0 top-0 ${
+        isStandalonePWA || !viewportHeight ? 'bottom-0' : ''
+      } flex flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100`}
     >
       {/* Clean 3-zone Top Bar absorbing top safe-area / status bar */}
       <header
@@ -1475,7 +1479,9 @@ export default function App() {
         style={{
           paddingLeft: 'env(safe-area-inset-left)',
           paddingRight: 'env(safe-area-inset-right)',
-          paddingBottom: 'env(safe-area-inset-bottom)',
+          paddingBottom: isStandalonePWA
+            ? 'max(env(safe-area-inset-bottom), 0.625rem)'
+            : 'env(safe-area-inset-bottom)',
         }}
         className="flex flex-1 min-h-0 flex-col"
       >
@@ -1500,7 +1506,11 @@ export default function App() {
           onToggleArtMode={handleToggleArtMode}
         />
       ) : (
-        <main className="flex w-full flex-1 min-h-0 flex-col overflow-hidden px-2.5 pb-2.5 pt-1.5 sm:px-4 sm:pb-3.5 sm:pt-2">
+        <main
+          className={`flex w-full flex-1 min-h-0 flex-col overflow-hidden px-2.5 pt-1.5 sm:px-4 sm:pt-2 ${
+            isStandalonePWA ? 'pb-0' : 'pb-2.5 sm:pb-3.5'
+          }`}
+        >
           {/* Compact Single-Row Workspace Toolbar */}
           <div className="relative z-30 mb-1.5 flex w-full shrink-0 flex-nowrap items-center justify-between gap-2 rounded-xl bg-[#EEF1F5]/95 py-0.5 backdrop-blur-[2px] dark:bg-slate-950/95 sm:mb-2">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap sm:gap-2 sm:text-sm">
