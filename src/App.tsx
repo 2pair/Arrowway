@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  FastForward,
   Heart,
   Lightbulb,
   Menu,
@@ -294,6 +295,7 @@ export default function App() {
   const [artResolvedBoardId, setArtResolvedBoardId] = useState<string | null>(null);
   const [showOriginalArt, setShowOriginalArt] = useState<boolean>(false);
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
+  const [isResumeReplaying, setIsResumeReplaying] = useState<boolean>(false);
   const [autoSolveEnabled, setAutoSolveEnabled] = useState<boolean>(false);
 
   const pendingOutcomeTimer = useRef<number | null>(null);
@@ -351,6 +353,7 @@ export default function App() {
     }
     replayTargetOrderRef.current = null;
     setIsReplaying(false);
+    setIsResumeReplaying(false);
   }, []);
 
   // Listen to system dark mode and standalone display-mode changes
@@ -629,6 +632,7 @@ export default function App() {
       setClearedOrder(initialClearedOrder);
       setStartedAt(null);
       setIsReplaying(true);
+      setIsResumeReplaying(preserveTargetOnCancel);
       replayTargetOrderRef.current = preserveTargetOnCancel
         ? [...initialClearedOrder, ...animateIds]
         : null;
@@ -637,6 +641,7 @@ export default function App() {
       if (totalCount === 0) {
         replayTargetOrderRef.current = null;
         setIsReplaying(false);
+        setIsResumeReplaying(false);
         onComplete();
         return;
       }
@@ -678,6 +683,7 @@ export default function App() {
           replayRafRef.current = null;
           replayTargetOrderRef.current = null;
           setIsReplaying(false);
+          setIsResumeReplaying(false);
           onComplete();
         } else {
           replayRafRef.current = requestAnimationFrame(stepReplay);
@@ -847,6 +853,23 @@ export default function App() {
   const handleToggleAutoSolve = useCallback(() => {
     setAutoSolveEnabled((prev) => !prev);
   }, []);
+
+  const handleSkipReplay = useCallback(() => {
+    if (!isResumeReplaying) return;
+    const targetOrder = replayTargetOrderRef.current;
+    if (replayRafRef.current !== null) {
+      cancelAnimationFrame(replayRafRef.current);
+      replayRafRef.current = null;
+    }
+    replayTargetOrderRef.current = null;
+    setIsReplaying(false);
+    setIsResumeReplaying(false);
+    setExitingAnims([]);
+    if (targetOrder && targetOrder.length > 0) {
+      setClearedOrder(targetOrder);
+    }
+    setStartedAt(Date.now());
+  }, [isResumeReplaying]);
 
   // Automatically solve active puzzles using the staggered replay animation when toggle is enabled
   useEffect(() => {
@@ -1460,7 +1483,20 @@ export default function App() {
             <span>{currentConfig.cols}×{currentConfig.rows}</span>
           </div>
 
-          <div className="flex h-9 w-9 shrink-0 items-center justify-end">
+          <div className="flex h-9 shrink-0 items-center justify-end gap-2">
+            {isResumeReplaying && (
+              <button
+                type="button"
+                onClick={handleSkipReplay}
+                title="Skip animation"
+                aria-label="Skip animation"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              >
+                <FastForward className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
+                <span>Skip</span>
+              </button>
+            )}
+
             {showMenuButton && (
               <button
                 type="button"
