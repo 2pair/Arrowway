@@ -19,7 +19,7 @@ interface MainMenuProps {
   stats: DifficultyStats;
   activeSave: ActivePuzzleSave | null;
   livesEnabled: boolean;
-  hideTimer: boolean;
+  showTimer: boolean;
   darkMode?: boolean;
   artMode: boolean;
   artData?: ArtworkPuzzleData | null;
@@ -39,7 +39,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   stats,
   activeSave,
   livesEnabled,
-  hideTimer,
+  showTimer,
   darkMode = false,
   artMode,
   artData = null,
@@ -219,7 +219,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     ? `${remainingCount} / ${board.arrows.length} left`
                     : `${board.arrows.length} arrows`}
                 </span>
-                {hasInProgressSave && !hideTimer && activeSave && (
+                {hasInProgressSave && showTimer && activeSave && (
                   <>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                     <span>{formatDuration(activeSave.elapsedMs)}</span>

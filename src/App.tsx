@@ -115,8 +115,8 @@ function loadPreferences(): SavedPreferences {
   const defaults: SavedPreferences = {
     difficulty: 'classic',
     livesEnabled: false,
-    hideTimer: false,
-    hideErrors: false,
+    showTimer: true,
+    showErrors: true,
     soundEnabled: true,
     themeMode: 'system',
     artMode: false,
@@ -208,8 +208,18 @@ function loadPreferences(): SavedPreferences {
     return {
       difficulty,
       livesEnabled: typeof parsed.livesEnabled === 'boolean' ? parsed.livesEnabled : defaults.livesEnabled,
-      hideTimer: typeof parsed.hideTimer === 'boolean' ? parsed.hideTimer : defaults.hideTimer,
-      hideErrors: typeof parsed.hideErrors === 'boolean' ? parsed.hideErrors : defaults.hideErrors,
+      showTimer:
+        typeof parsed.showTimer === 'boolean'
+          ? parsed.showTimer
+          : typeof parsed.hideTimer === 'boolean'
+            ? !parsed.hideTimer
+            : defaults.showTimer,
+      showErrors:
+        typeof parsed.showErrors === 'boolean'
+          ? parsed.showErrors
+          : typeof parsed.hideErrors === 'boolean'
+            ? !parsed.hideErrors
+            : defaults.showErrors,
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaults.soundEnabled,
       themeMode,
       artMode: typeof parsed.artMode === 'boolean' ? parsed.artMode : defaults.artMode,
@@ -1164,12 +1174,12 @@ export default function App() {
     }
   }, [status, resetBoardProgress]);
 
-  const handleToggleHideTimer = useCallback(() => {
-    setPrefs((prev) => ({ ...prev, hideTimer: !prev.hideTimer }));
+  const handleToggleShowTimer = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, showTimer: !prev.showTimer }));
   }, []);
 
-  const handleToggleHideErrors = useCallback(() => {
-    setPrefs((prev) => ({ ...prev, hideErrors: !prev.hideErrors }));
+  const handleToggleShowErrors = useCallback(() => {
+    setPrefs((prev) => ({ ...prev, showErrors: !prev.showErrors }));
   }, []);
 
   const handleToggleSound = useCallback(() => {
@@ -1437,7 +1447,7 @@ export default function App() {
           stats={currentStats}
           activeSave={currentPuzzleSave}
           livesEnabled={prefs.livesEnabled}
-          hideTimer={prefs.hideTimer}
+          showTimer={prefs.showTimer}
           darkMode={effectiveDarkMode}
           artMode={prefs.artMode}
           artData={artData}
@@ -1461,13 +1471,13 @@ export default function App() {
               <span className="font-mono-tabular font-semibold text-slate-900 dark:text-slate-100">
                 {remainingCount}/{board.arrows.length}
               </span>
-              {!prefs.hideTimer && (
+              {prefs.showTimer && (
                 <>
                   <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                   <span className="font-mono-tabular text-slate-700 dark:text-slate-300">{formatDuration(elapsedMs)}</span>
                 </>
               )}
-              {!prefs.hideErrors && (
+              {prefs.showErrors && (
                 <>
                   <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                   <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
@@ -1641,14 +1651,14 @@ export default function App() {
       <OptionsModal
         open={optionsModalOpen}
         livesEnabled={prefs.livesEnabled}
-        hideTimer={prefs.hideTimer}
-        hideErrors={prefs.hideErrors}
+        showTimer={prefs.showTimer}
+        showErrors={prefs.showErrors}
         soundEnabled={prefs.soundEnabled}
         themeMode={prefs.themeMode}
         autoSolveEnabled={autoSolveEnabled}
         onToggleLives={handleToggleLives}
-        onToggleHideTimer={handleToggleHideTimer}
-        onToggleHideErrors={handleToggleHideErrors}
+        onToggleShowTimer={handleToggleShowTimer}
+        onToggleShowErrors={handleToggleShowErrors}
         onToggleSound={handleToggleSound}
         onChangeThemeMode={handleChangeThemeMode}
         onToggleAutoSolve={handleToggleAutoSolve}
@@ -1661,8 +1671,8 @@ export default function App() {
         difficulty={board.difficulty}
         level={board.level}
         elapsedMs={elapsedMs}
-        hideTimer={prefs.hideTimer}
-        hideErrors={prefs.hideErrors}
+        showTimer={prefs.showTimer}
+        showErrors={prefs.showErrors}
         mistakes={mistakes}
         hintsUsed={hintsUsed}
         livesEnabled={prefs.livesEnabled}

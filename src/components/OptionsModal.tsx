@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
+  Eye,
   EyeOff,
   Heart,
   Loader2,
@@ -28,14 +29,14 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface OptionsModalProps {
   open: boolean;
   livesEnabled: boolean;
-  hideTimer: boolean;
-  hideErrors: boolean;
+  showTimer: boolean;
+  showErrors: boolean;
   soundEnabled: boolean;
   themeMode: ThemeMode;
   autoSolveEnabled?: boolean;
   onToggleLives: () => void;
-  onToggleHideTimer: () => void;
-  onToggleHideErrors: () => void;
+  onToggleShowTimer: () => void;
+  onToggleShowErrors: () => void;
   onToggleSound: () => void;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onToggleAutoSolve?: () => void;
@@ -53,14 +54,14 @@ const SECRET_CLICK_THRESHOLD = 10;
 export const OptionsModal: React.FC<OptionsModalProps> = ({
   open,
   livesEnabled,
-  hideTimer,
-  hideErrors,
+  showTimer,
+  showErrors,
   soundEnabled,
   themeMode,
   autoSolveEnabled = false,
   onToggleLives,
-  onToggleHideTimer,
-  onToggleHideErrors,
+  onToggleShowTimer,
+  onToggleShowErrors,
   onToggleSound,
   onChangeThemeMode,
   onToggleAutoSolve,
@@ -236,46 +237,54 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           <button
             type="button"
             role="switch"
-            aria-checked={hideTimer}
-            onClick={onToggleHideTimer}
+            aria-checked={showTimer}
+            onClick={onToggleShowTimer}
             className="flex items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <div className="flex items-center gap-3">
-              <EyeOff className={`h-4 w-4 ${hideTimer ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`} />
+              {showTimer ? (
+                <Eye className="h-4 w-4 text-slate-900 dark:text-slate-100" />
+              ) : (
+                <EyeOff className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+              )}
               <div>
-                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Hide Timer</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Play without a visible clock</div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Timer</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Display a live clock while playing</div>
               </div>
             </div>
             <span
               className={`font-mono-tabular text-xs font-semibold ${
-                hideTimer ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
+                showTimer ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {hideTimer ? 'On' : 'Off'}
+              {showTimer ? 'On' : 'Off'}
             </span>
           </button>
 
           <button
             type="button"
             role="switch"
-            aria-checked={hideErrors}
-            onClick={onToggleHideErrors}
+            aria-checked={showErrors}
+            onClick={onToggleShowErrors}
             className="flex items-center justify-between gap-4 px-4 py-3 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
             <div className="flex items-center gap-3">
-              <EyeOff className={`h-4 w-4 ${hideErrors ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'}`} />
+              {showErrors ? (
+                <Eye className="h-4 w-4 text-slate-900 dark:text-slate-100" />
+              ) : (
+                <EyeOff className="h-4 w-4 text-slate-400 dark:text-slate-500" />
+              )}
               <div>
-                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Hide Error Count</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Play without a visible error counter</div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Error Count</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Display the mistake counter while playing</div>
               </div>
             </div>
             <span
               className={`font-mono-tabular text-xs font-semibold ${
-                hideErrors ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
+                showErrors ? 'text-slate-900 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {hideErrors ? 'On' : 'Off'}
+              {showErrors ? 'On' : 'Off'}
             </span>
           </button>
 

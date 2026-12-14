@@ -60,8 +60,10 @@ export interface ActivePuzzleSave {
 export interface SavedPreferences {
   difficulty: DifficultyId;
   livesEnabled: boolean;
-  hideTimer: boolean;
-  hideErrors: boolean;
+  showTimer: boolean;
+  showErrors: boolean;
+  hideTimer?: boolean;
+  hideErrors?: boolean;
   soundEnabled: boolean;
   themeMode: ThemeMode;
   darkMode?: boolean;

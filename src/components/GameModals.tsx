@@ -10,8 +10,8 @@ interface GameModalsProps {
   difficulty: DifficultyId;
   level: number;
   elapsedMs: number;
-  hideTimer: boolean;
-  hideErrors: boolean;
+  showTimer: boolean;
+  showErrors: boolean;
   mistakes: number;
   hintsUsed: number;
   livesEnabled: boolean;
@@ -36,8 +36,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   difficulty,
   level,
   elapsedMs,
-  hideTimer,
-  hideErrors,
+  showTimer,
+  showErrors,
   mistakes,
   hintsUsed,
   livesEnabled,
@@ -108,18 +108,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
           <div className="mt-6 grid grid-cols-3 gap-4 border-y border-slate-100 py-4 dark:border-slate-800">
             <div>
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {hideTimer ? 'Arrows' : 'Time'}
+                {showTimer ? 'Time' : 'Arrows'}
               </div>
               <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
-                {hideTimer ? totalArrows : formatDuration(elapsedMs)}
+                {showTimer ? formatDuration(elapsedMs) : totalArrows}
               </div>
             </div>
             <div>
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {hideErrors ? (livesEnabled ? 'Hints' : 'Mode') : 'Errors'}
+                {showErrors ? 'Errors' : livesEnabled ? 'Hints' : 'Mode'}
               </div>
               <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
-                {hideErrors ? (livesEnabled ? hintsUsed : diffLabel) : mistakes}
+                {showErrors ? mistakes : livesEnabled ? hintsUsed : diffLabel}
               </div>
             </div>
             <div>
@@ -134,10 +134,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
         ) : (
           <div
             className={`mt-6 grid gap-4 border-y border-slate-100 py-4 dark:border-slate-800 ${
-              hideTimer ? 'grid-cols-2' : 'grid-cols-3'
+              showTimer ? 'grid-cols-3' : 'grid-cols-2'
             }`}
           >
-            {!hideTimer && (
+            {showTimer && (
               <div>
                 <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Time
