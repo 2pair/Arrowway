@@ -242,6 +242,24 @@ export default function App() {
   );
   const effectiveDarkMode =
     prefs.themeMode === 'dark' || (prefs.themeMode === 'system' && systemDark);
+  const [isStandalonePWA, setIsStandalonePWA] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const matchesDisplayMode = ['standalone', 'fullscreen', 'minimal-ui'].some(
+      (mode) => window.matchMedia?.(`(display-mode: ${mode})`)?.matches
+    );
+    const iosStandalone =
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    return matchesDisplayMode || iosStandalone;
+  });
+  const isIOSDevice = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const ua = window.navigator.userAgent;
+    return (
+      /iphone|ipad|ipod/i.test(ua) ||
+      (/macintosh/i.test(ua) && (window.navigator.maxTouchPoints ?? 0) > 1)
+    );
+  }, []);
+  const useDarkHeader = effectiveDarkMode || (isIOSDevice && isStandalonePWA);
 
   const [currentLevel, setCurrentLevel] = useState<number>(() => {
     return prefs.currentLevelByDifficulty[prefs.difficulty] ??
@@ -345,30 +363,43 @@ export default function App() {
     setIsReplaying(false);
   }, []);
 
-  // Listen to system dark mode preference changes
+  // Listen to system dark mode and standalone display-mode changes
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     setSystemDark(mq.matches);
     const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+
+    const standaloneMq = window.matchMedia('(display-mode: standalone)');
+    const onStandaloneChange = () => {
+      const iosStandalone =
+        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+      setIsStandalonePWA(standaloneMq.matches || iosStandalone);
+    };
+    standaloneMq.addEventListener('change', onStandaloneChange);
+
+    return () => {
+      mq.removeEventListener('change', onChange);
+      standaloneMq.removeEventListener('change', onStandaloneChange);
+    };
   }, []);
 
   // Persist preferences, stats, theme class, and saves
   useEffect(() => {
     soundEngine.setEnabled(prefs.soundEnabled);
     document.documentElement.classList.toggle('dark', effectiveDarkMode);
+    document.documentElement.style.colorScheme = effectiveDarkMode ? 'dark' : 'light';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', effectiveDarkMode ? '#020617' : '#EEF1F5');
+      metaTheme.setAttribute('content', useDarkHeader ? '#0F172A' : '#FFFFFF');
     }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
     } catch {
       // Ignore storage quota errors
     }
-  }, [prefs, effectiveDarkMode]);
+  }, [prefs, effectiveDarkMode, useDarkHeader]);
 
   // Keep art cache eviction priority synced with in-progress boards and every difficulty's current level
   useEffect(() => {
@@ -1397,39 +1428,55 @@ export default function App() {
   return (
     <div
       style={{
-        height: viewportHeight ? `${viewportHeight}px` : '100%',
-        paddingLeft: 'env(safe-area-inset-left)',
-        paddingRight: 'env(safe-area-inset-right)',
-        paddingBottom: 'env(safe-area-inset-bottom)',
+        height: isStandalonePWA ? '100%' : viewportHeight ? `${viewportHeight}px` : '100%',
       }}
       className="fixed inset-x-0 top-0 flex flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100"
     >
-      {/* Clean 3-zone Top Bar */}
-      <header className="relative z-30 shrink-0 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="flex w-full items-center justify-between gap-6 px-3 py-2 sm:px-6 sm:py-2.5">
-          <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+      {/* Compact 3-zone Top Bar absorbing top safe-area / status bar */}
+      <header
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+        }}
+        className={`relative z-30 shrink-0 border-b backdrop-blur-sm transition-colors duration-150 ${
+          useDarkHeader
+            ? 'border-slate-800 bg-slate-900/95 text-slate-100'
+            : 'border-slate-200/80 bg-white/95 text-slate-900'
+        }`}
+      >
+        <div className="flex w-full items-center justify-between gap-4 px-3 py-1.5 sm:px-6">
+          <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0 sm:text-xl">
             Arrowway
           </span>
 
-          <div className="font-mono-tabular hidden items-center gap-2 text-xs text-slate-500 dark:text-slate-400 sm:flex">
+          <div
+            className={`font-mono-tabular hidden items-center gap-2 text-xs sm:flex ${
+              useDarkHeader ? 'text-slate-400' : 'text-slate-500'
+            }`}
+          >
             <span>{currentConfig.label}</span>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+            <span aria-hidden="true" className={useDarkHeader ? 'text-slate-700' : 'text-slate-300'}>·</span>
             <span>Level {currentLevel}</span>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+            <span aria-hidden="true" className={useDarkHeader ? 'text-slate-700' : 'text-slate-300'}>·</span>
             <span>{currentConfig.cols}×{currentConfig.rows}</span>
           </div>
 
-          <div className="flex h-9 w-9 shrink-0 items-center justify-end">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-end">
             {showMenuButton && (
               <button
                 type="button"
                 onClick={handleMenuButtonClick}
                 title={canReturnToGame ? 'Return to game' : 'Main menu'}
                 aria-label={canReturnToGame ? 'Return to game' : 'Main menu'}
-                className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer ${
-                  canReturnToGame
-                    ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'
-                    : 'bg-white text-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 shrink-0 cursor-pointer ${
+                  useDarkHeader
+                    ? canReturnToGame
+                      ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                      : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white'
+                    : canReturnToGame
+                      ? 'border-slate-200 bg-slate-100 text-slate-900 hover:bg-slate-50'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
                 <Menu className="h-4 w-4" />
@@ -1439,6 +1486,14 @@ export default function App() {
         </div>
       </header>
 
+      <div
+        style={{
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+        className="flex flex-1 min-h-0 flex-col"
+      >
       {status === 'MENU' ? (
         <MainMenu
           board={board}
@@ -1637,6 +1692,7 @@ export default function App() {
           </div>
         </main>
       )}
+      </div>
 
       {/* Difficulty Menu Modal */}
       <DifficultyModal

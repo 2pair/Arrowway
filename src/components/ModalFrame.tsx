@@ -50,6 +50,12 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({
 
   const content = (
     <div
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
       className={`fixed inset-0 ${zIndexClassName} flex items-center justify-center ${containerClassName}`}
       role="dialog"
       aria-modal="true"
