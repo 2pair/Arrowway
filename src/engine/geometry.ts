@@ -62,6 +62,70 @@ export function getCellCenter(c: number, r: number, cols: number, rows: number):
   };
 }
 
+export interface SvgViewBoxRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface GridLayoutMetrics {
+  cellSize: number;
+  originX: number;
+  originY: number;
+  width: number;
+  height: number;
+  dotR: number;
+}
+
+export function getGridLayout(cols: number, rows: number): GridLayoutMetrics {
+  const { width: vbWidth, height: vbHeight, cellSize } = getBoardViewBox(cols, rows);
+  const width = cellSize * cols;
+  const height = cellSize * rows;
+  return {
+    cellSize,
+    originX: (vbWidth - width) / 2,
+    originY: (vbHeight - height) / 2,
+    width,
+    height,
+    dotR: Math.max(0.55, Math.min(1.2, cellSize * 0.032)),
+  };
+}
+
+export function mapClientPointToGridCell(
+  clientX: number,
+  clientY: number,
+  svgRect: { left: number; top: number; width: number; height: number },
+  viewBox: SvgViewBoxRect,
+  gridOriginX: number,
+  gridOriginY: number,
+  cellSize: number,
+  cols: number,
+  rows: number
+): { c: number; r: number } | null {
+  if (svgRect.width <= 0 || svgRect.height <= 0 || viewBox.w <= 0 || viewBox.h <= 0 || cellSize <= 0) {
+    return null;
+  }
+
+  const scale = Math.min(svgRect.width / viewBox.w, svgRect.height / viewBox.h);
+  if (scale <= 0) return null;
+
+  const renderedW = viewBox.w * scale;
+  const renderedH = viewBox.h * scale;
+  const renderedLeft = svgRect.left + (svgRect.width - renderedW) / 2;
+  const renderedTop = svgRect.top + (svgRect.height - renderedH) / 2;
+
+  const svgX = viewBox.x + (clientX - renderedLeft) / scale;
+  const svgY = viewBox.y + (clientY - renderedTop) / scale;
+
+  const c = Math.floor((svgX - gridOriginX) / cellSize);
+  const r = Math.floor((svgY - gridOriginY) / cellSize);
+  if (c < 0 || c >= cols || r < 0 || r >= rows) {
+    return null;
+  }
+  return { c, r };
+}
+
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(bx - ax, by - ay);
 }

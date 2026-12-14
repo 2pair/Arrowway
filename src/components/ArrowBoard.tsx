@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ARROW_INK_COLOR,
   ARROW_INK_HOVER,
@@ -8,6 +8,8 @@ import {
   getBoardArrowGeometry,
   getBoardViewBox,
   getCellCenter,
+  getGridLayout,
+  mapClientPointToGridCell,
   RestSlice,
   sliceArrowAtOffset,
 } from '../engine/geometry';
@@ -149,15 +151,14 @@ interface ActiveArrowProps {
   rest: RestSlice;
   arrowheadPath: string;
   isHinted: boolean;
+  isHovered: boolean;
   isBlockingFlash: boolean;
   errorEvent: ActiveErrorPulse | null;
-  disabled: boolean;
   inkColor: string;
   hoverColor: string;
   errorColor: string;
   blockingColor: string;
   hintGreen: string;
-  onClick: (arrow: ArrowEntity) => void;
 }
 
 const ActiveArrow = React.memo<ActiveArrowProps>(({
@@ -166,20 +167,18 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
   rest,
   arrowheadPath,
   isHinted,
+  isHovered,
   isBlockingFlash,
   errorEvent,
-  disabled,
   inkColor,
   hoverColor,
   errorColor,
   blockingColor,
   hintGreen,
-  onClick,
 }) => {
   const groupRef = useRef<SVGGElement | null>(null);
   const pathRef = useRef<SVGPathElement | null>(null);
   const headRef = useRef<SVGPathElement | null>(null);
-  const hitRef = useRef<SVGPathElement | null>(null);
 
   useLayoutEffect(() => {
     const color = isBlockingFlash ? blockingColor : isHinted ? hintGreen : inkColor;
@@ -198,9 +197,6 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
           `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
         );
       }
-    }
-    if (hitRef.current) {
-      hitRef.current.setAttribute('d', rest.pathD);
     }
     if (groupRef.current) {
       groupRef.current.removeAttribute('transform');
@@ -343,8 +339,7 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
   return (
     <g
       ref={groupRef}
-      className={disabled ? 'cursor-default' : 'group cursor-pointer'}
-      onClick={() => !disabled && onClick(arrow)}
+      className="pointer-events-none"
     >
       <path
         d={rest.pathD}
@@ -353,7 +348,9 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
         strokeWidth={track.strokeWidth + Math.max(4, track.cellSize * 0.2)}
         strokeLinecap="round"
         strokeLinejoin="round"
-        className="pointer-events-none transition-opacity duration-150 opacity-0 group-hover:opacity-[0.09]"
+        className={`pointer-events-none transition-opacity duration-150 ${
+          isHovered ? 'opacity-[0.09]' : 'opacity-0'
+        }`}
       />
 
       <path
@@ -367,15 +364,6 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
       <path
         ref={headRef}
         d={arrowheadPath}
-      />
-
-      <path
-        ref={hitRef}
-        fill="none"
-        stroke="transparent"
-        strokeWidth={Math.min(24, Math.max(9, track.cellSize * 0.92))}
-        strokeLinecap="round"
-        strokeLinejoin="round"
       />
     </g>
   );
@@ -582,6 +570,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   transformRef.current = transform;
   const showOriginalArtRef = useRef(showOriginalArt);
   showOriginalArtRef.current = showOriginalArt;
+  const [hoveredArrowId, setHoveredArrowId] = useState<string | null>(null);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
   const layer2SvgRef = useRef<SVGSVGElement | null>(null);
@@ -706,7 +695,21 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (showOriginalArtRef.current) return;
+    if (showOriginalArtRef.current) {
+      setHoveredArrowId((prev) => (prev === null ? prev : null));
+      return;
+    }
+
+    if (e.pointerType === 'mouse' && pointersRef.current.size === 0) {
+      if (disabled) {
+        setHoveredArrowId((prev) => (prev === null ? prev : null));
+      } else {
+        const hit = getArrowAtClientPoint(e.clientX, e.clientY);
+        const nextId = hit ? hit.id : null;
+        setHoveredArrowId((prev) => (prev === nextId ? prev : nextId));
+      }
+    }
+
     if (!pointersRef.current.has(e.pointerId)) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -739,18 +742,22 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
         const nextPanY = midY - by * nextScale;
         return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height, curMaxZoom, viewBox);
       });
-    } else if (pts.length === 1 && transformRef.current.scale > 1.001) {
+    } else if (pts.length === 1) {
       const dx = pts[0].x - ds.lastX;
       const dy = pts[0].y - ds.lastY;
       const totalDist = Math.hypot(pts[0].x - ds.startX, pts[0].y - ds.startY);
       ds.lastX = pts[0].x;
       ds.lastY = pts[0].y;
 
-      if (totalDist > 6) {
+      if (transformRef.current.scale > 1.001) {
+        if (totalDist > 6) {
+          suppressNextClickRef.current = true;
+          onTransformChange((prev) =>
+            clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height, curMaxZoom, viewBox)
+          );
+        }
+      } else if (totalDist > 12) {
         suppressNextClickRef.current = true;
-        onTransformChange((prev) =>
-          clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height, curMaxZoom, viewBox)
-        );
       }
     }
   };
@@ -780,6 +787,10 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     }
   };
 
+  const handlePointerLeave = () => {
+    setHoveredArrowId(null);
+  };
+
   const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
     if (suppressNextClickRef.current) {
       e.stopPropagation();
@@ -788,23 +799,23 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     }
   };
 
+  const handleBoardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (disabled || showOriginalArtRef.current || suppressNextClickRef.current) return;
+    const arrow = getArrowAtClientPoint(e.clientX, e.clientY);
+    if (arrow) {
+      onArrowClick(arrow);
+    }
+  };
+
   const { tracksById, restSlices, arrowheadPath } = useMemo(
     () => getBoardArrowGeometry(board),
     [board]
   );
 
-  const gridLayout = useMemo(() => {
-    const topLeft = getCellCenter(0, 0, board.cols, board.rows);
-    const cellSize = topLeft.cellSize;
-    return {
-      cellSize,
-      originX: topLeft.x - cellSize * 0.5,
-      originY: topLeft.y - cellSize * 0.5,
-      width: cellSize * board.cols,
-      height: cellSize * board.rows,
-      dotR: Math.max(0.55, Math.min(1.2, cellSize * 0.032)),
-    };
-  }, [board.cols, board.rows]);
+  const gridLayout = useMemo(
+    () => getGridLayout(board.cols, board.rows),
+    [board.cols, board.rows]
+  );
 
   const sampleCellSize = gridLayout.cellSize;
 
@@ -836,6 +847,22 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     () => board.arrows.filter((a) => !clearedIds.has(a.id)),
     [board.arrows, clearedIds]
   );
+
+  const activeArrowByCell = useMemo(() => {
+    const map = new Map<number, ArrowEntity>();
+    for (const arrow of activeArrows) {
+      for (const cell of arrow.cells) {
+        map.set(cell.r * board.cols + cell.c, arrow);
+      }
+    }
+    return map;
+  }, [activeArrows, board.cols]);
+
+  useEffect(() => {
+    if (disabled || showOriginalArt || (hoveredArrowId !== null && clearedIds.has(hoveredArrowId))) {
+      setHoveredArrowId(null);
+    }
+  }, [disabled, showOriginalArt, hoveredArrowId, clearedIds]);
 
   const matchingArt =
     artData && artData.cols === board.cols && artData.rows === board.rows ? artData : null;
@@ -996,6 +1023,28 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const fullArtViewBoxValsRef = useRef(fullArtViewBoxVals);
   fullArtViewBoxValsRef.current = fullArtViewBoxVals;
 
+  const getArrowAtClientPoint = useCallback(
+    (clientX: number, clientY: number): ArrowEntity | null => {
+      const svgEl = svgRef.current;
+      if (!svgEl) return null;
+      const svgRect = svgEl.getBoundingClientRect();
+      const cell = mapClientPointToGridCell(
+        clientX,
+        clientY,
+        svgRect,
+        currentViewBoxValsRef.current,
+        gridLayout.originX,
+        gridLayout.originY,
+        gridLayout.cellSize,
+        board.cols,
+        board.rows
+      );
+      if (!cell) return null;
+      return activeArrowByCell.get(cell.r * board.cols + cell.c) ?? null;
+    },
+    [activeArrowByCell, board.cols, board.rows, gridLayout.originX, gridLayout.originY, gridLayout.cellSize]
+  );
+
   const activeViewBox = useMemo(
     () =>
       `${currentViewBoxVals.x.toFixed(3)} ${currentViewBoxVals.y.toFixed(3)} ${currentViewBoxVals.w.toFixed(3)} ${currentViewBoxVals.h.toFixed(3)}`,
@@ -1118,8 +1167,12 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
+      onPointerLeave={handlePointerLeave}
       onClickCapture={handleClickCapture}
-      className="relative z-20 h-full w-full rounded-xl border border-slate-200/90 bg-white shadow-[0_16px_44px_-16px_rgba(15,23,42,0.12)] transition-colors dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] select-none sm:rounded-2xl"
+      onClick={handleBoardClick}
+      className={`relative z-20 h-full w-full rounded-xl border border-slate-200/90 bg-white shadow-[0_16px_44px_-16px_rgba(15,23,42,0.12)] transition-colors dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] select-none sm:rounded-2xl ${
+        !disabled && !showOriginalArt && hoveredArrowId !== null ? 'cursor-pointer' : 'cursor-default'
+      }`}
     >
       {/* Layer 1: Native SVG viewBox zoom so vector paths stay sharp at any magnification */}
       <div className="absolute inset-0 overflow-hidden rounded-xl sm:rounded-2xl">
@@ -1127,7 +1180,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
           ref={svgRef}
           viewBox={showOriginalArt && fullArtBounds ? fullArtViewBoxStr : activeViewBox}
           preserveAspectRatio="xMidYMid meet"
-          className="h-full w-full"
+          className="pointer-events-none h-full w-full"
           role="img"
           aria-label={`Arrow maze board with ${activeArrows.length} arrows remaining`}
         >
@@ -1220,15 +1273,14 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
                   rest={rest}
                   arrowheadPath={arrowheadPath}
                   isHinted={hintArrowId === arrow.id}
+                  isHovered={hoveredArrowId === arrow.id}
                   isBlockingFlash={errorPulse?.blockingArrowId === arrow.id}
                   errorEvent={errorPulse?.arrowId === arrow.id ? errorPulse : null}
-                  disabled={disabled}
                   inkColor={arrowInk}
                   hoverColor={hoverColor}
                   errorColor={errorColor}
                   blockingColor={blockingColor}
                   hintGreen={hintGreen}
-                  onClick={onArrowClick}
                 />
               );
             })}

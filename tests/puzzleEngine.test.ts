@@ -13,6 +13,8 @@ import {
   getBoardArrowGeometry,
   getBoardViewBox,
   getCellCenter,
+  getGridLayout,
+  mapClientPointToGridCell,
   sliceArrowAtOffset,
 } from '../src/engine/geometry';
 import {
@@ -574,5 +576,58 @@ test('bundled Cleveland accession numbers array builds valid openaccess CDN URLs
   assert.equal(
     buildClevelandImageUrl('1998.78.14'),
     'https://openaccess-cdn.clevelandart.org/1998.78.14/1998.78.14_web.jpg'
+  );
+});
+
+test('mapClientPointToGridCell treats entire grid cell (including inside corners) as hitbox across zoom/pan', () => {
+  const cols = 10;
+  const rows = 14;
+  const vb = getBoardViewBox(cols, rows);
+  const layout = getGridLayout(cols, rows);
+  const svgRect = { left: 20, top: 60, width: vb.width, height: vb.height };
+
+  // Check corners and edges inside cell (3, 5) at 1x zoom (viewBox matches svgRect 1:1)
+  const fullVb = { x: 0, y: 0, w: vb.width, h: vb.height };
+  const cellLeft = svgRect.left + layout.originX + 3 * layout.cellSize;
+  const cellTop = svgRect.top + layout.originY + 5 * layout.cellSize;
+
+  // Top-left inside corner (far from rounded L-turn stroke), center, and bottom-right corner
+  assert.deepEqual(
+    mapClientPointToGridCell(cellLeft + 0.05, cellTop + 0.05, svgRect, fullVb, layout.originX, layout.originY, layout.cellSize, cols, rows),
+    { c: 3, r: 5 }
+  );
+  assert.deepEqual(
+    mapClientPointToGridCell(cellLeft + layout.cellSize * 0.5, cellTop + layout.cellSize * 0.5, svgRect, fullVb, layout.originX, layout.originY, layout.cellSize, cols, rows),
+    { c: 3, r: 5 }
+  );
+  assert.deepEqual(
+    mapClientPointToGridCell(cellLeft + layout.cellSize - 0.05, cellTop + layout.cellSize - 0.05, svgRect, fullVb, layout.originX, layout.originY, layout.cellSize, cols, rows),
+    { c: 3, r: 5 }
+  );
+
+  // Outer margin padding outside the grid returns null
+  assert.equal(
+    mapClientPointToGridCell(svgRect.left + 2, svgRect.top + 2, svgRect, fullVb, layout.originX, layout.originY, layout.cellSize, cols, rows),
+    null
+  );
+
+  // Zoomed & panned viewBox (4x magnification centered around cell (7, 9))
+  const zoomedVb = {
+    x: layout.originX + 7 * layout.cellSize,
+    y: layout.originY + 9 * layout.cellSize,
+    w: vb.width / 4,
+    h: vb.height / 4,
+  };
+  const zoomedScale = Math.min(svgRect.width / zoomedVb.w, svgRect.height / zoomedVb.h);
+  const renderedW = zoomedVb.w * zoomedScale;
+  const renderedH = zoomedVb.h * zoomedScale;
+  const renderedLeft = svgRect.left + (svgRect.width - renderedW) / 2;
+  const renderedTop = svgRect.top + (svgRect.height - renderedH) / 2;
+  // Click near bottom-right corner of cell (7, 9) in zoomed viewport
+  const zoomedX = renderedLeft + layout.cellSize * 0.96 * zoomedScale;
+  const zoomedY = renderedTop + layout.cellSize * 0.96 * zoomedScale;
+  assert.deepEqual(
+    mapClientPointToGridCell(zoomedX, zoomedY, svgRect, zoomedVb, layout.originX, layout.originY, layout.cellSize, cols, rows),
+    { c: 7, r: 9 }
   );
 });
