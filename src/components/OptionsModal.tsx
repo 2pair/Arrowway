@@ -26,6 +26,8 @@ import {
 import { ModalFrame } from './ModalFrame';
 import { PWAInstallButton } from './PWAInstallButton';
 
+declare const __APP_VERSION__: string;
+
 interface OptionsModalProps {
   open: boolean;
   livesEnabled: boolean;
@@ -503,6 +505,9 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             <span>github.com/2pair/Arrowway</span>
             <ExternalLink className="h-3 w-3" />
           </a>
+        </div>
+        <div className="mt-2 font-mono-tabular text-[11px] text-slate-400 dark:text-slate-500">
+          version: {typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev'}
         </div>
     </ModalFrame>
   );

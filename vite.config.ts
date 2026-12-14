@@ -1,16 +1,56 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import {execSync} from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function resolveAppVersion(): string {
+  const envSha =
+    process.env.GITHUB_SHA?.trim() ||
+    process.env.VERCEL_GIT_COMMIT_SHA?.trim() ||
+    process.env.COMMIT_REF?.trim();
+  if (envSha) {
+    return envSha.slice(0, 7);
+  }
+  try {
+    const gitHash = execSync('git rev-parse --short HEAD', {
+      cwd: __dirname,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString()
+      .trim();
+    if (gitHash) return gitHash;
+  } catch {
+    // Fallback when running outside a git checkout
+  }
+  try {
+    const hash = crypto.createHash('sha1');
+    for (const rel of ['index.html', 'src/App.tsx', 'src/index.css', 'src/components/OptionsModal.tsx']) {
+      const full = path.resolve(__dirname, rel);
+      if (fs.existsSync(full)) {
+        hash.update(fs.readFileSync(full));
+      }
+    }
+    return `dev-${hash.digest('hex').slice(0, 7)}`;
+  } catch {
+    return 'dev';
+  }
+}
+
 export default defineConfig(() => {
   const rawBase = process.env.VITE_BASE_PATH?.trim() || '/';
   const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
+  const appVersion = resolveAppVersion();
+
   return {
     base,
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),

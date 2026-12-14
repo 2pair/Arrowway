@@ -251,6 +251,14 @@ export default function App() {
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
     return matchesDisplayMode || iosStandalone;
   });
+  const isIOSDevice = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const ua = window.navigator.userAgent;
+    return (
+      /iphone|ipad|ipod/i.test(ua) ||
+      (/macintosh/i.test(ua) && (window.navigator.maxTouchPoints ?? 0) > 1)
+    );
+  }, []);
 
   const [currentLevel, setCurrentLevel] = useState<number>(() => {
     return prefs.currentLevelByDifficulty[prefs.difficulty] ??
@@ -307,11 +315,38 @@ export default function App() {
   boardTransformRef.current = boardTransform;
   const errorKeyCounter = useRef<number>(1);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
-  const [viewportHeight, setViewportHeight] = useState<number | null>(() =>
-    typeof window !== 'undefined'
-      ? Math.round(window.visualViewport?.height ?? window.innerHeight)
-      : null
-  );
+  const [viewportHeight, setViewportHeight] = useState<number | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const vvHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+    const ua = window.navigator.userAgent;
+    const ios =
+      /iphone|ipad|ipod/i.test(ua) ||
+      (/macintosh/i.test(ua) && (window.navigator.maxTouchPoints ?? 0) > 1);
+    const standalone =
+      ['standalone', 'fullscreen', 'minimal-ui'].some(
+        (mode) => window.matchMedia?.(`(display-mode: ${mode})`)?.matches
+      ) ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+    if (standalone && ios) {
+      const isLandscape =
+        window.matchMedia?.('(orientation: landscape)')?.matches ??
+        window.innerWidth > window.innerHeight;
+      const screenW = isLandscape
+        ? Math.max(window.screen.width, window.screen.height)
+        : Math.min(window.screen.width, window.screen.height);
+      const screenH = isLandscape
+        ? Math.min(window.screen.width, window.screen.height)
+        : Math.max(window.screen.width, window.screen.height);
+      if (
+        Math.abs(window.innerWidth - screenW) <= 2 &&
+        screenH > vvHeight &&
+        screenH - vvHeight <= 96
+      ) {
+        return screenH;
+      }
+    }
+    return vvHeight;
+  });
 
   const clearedIds = useMemo(() => new Set(clearedOrder), [clearedOrder]);
 
@@ -496,8 +531,35 @@ export default function App() {
       if (window.scrollX !== 0 || window.scrollY !== 0) {
         window.scrollTo(0, 0);
       }
-      const nextHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+      const vvHeight = Math.round(window.visualViewport?.height ?? window.innerHeight);
+      let nextHeight = vvHeight;
+
+      if (isStandalonePWA && isIOSDevice) {
+        const isLandscape =
+          window.matchMedia?.('(orientation: landscape)')?.matches ??
+          window.innerWidth > window.innerHeight;
+        const screenW = isLandscape
+          ? Math.max(window.screen.width, window.screen.height)
+          : Math.min(window.screen.width, window.screen.height);
+        const screenH = isLandscape
+          ? Math.min(window.screen.width, window.screen.height)
+          : Math.max(window.screen.width, window.screen.height);
+
+        if (
+          Math.abs(window.innerWidth - screenW) <= 2 &&
+          screenH > vvHeight &&
+          screenH - vvHeight <= 96
+        ) {
+          nextHeight = screenH;
+        }
+      }
+
       if (nextHeight > 0) {
+        if (isStandalonePWA && isIOSDevice) {
+          document.documentElement.style.setProperty('--app-height', `${nextHeight}px`);
+        } else {
+          document.documentElement.style.removeProperty('--app-height');
+        }
         setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
       }
     };
@@ -525,7 +587,7 @@ export default function App() {
       window.removeEventListener('orientationchange', handleOrientationChange);
       vv?.removeEventListener('resize', syncViewport);
     };
-  }, []);
+  }, [isStandalonePWA, isIOSDevice]);
 
   useEffect(() => {
     return () => cancelTimersAndReplay();
@@ -1418,13 +1480,9 @@ export default function App() {
 
   return (
     <div
-      style={
-        !isStandalonePWA && viewportHeight
-          ? { height: `${viewportHeight}px` }
-          : undefined
-      }
+      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
       className={`fixed inset-x-0 top-0 ${
-        isStandalonePWA || !viewportHeight ? 'bottom-0' : ''
+        viewportHeight ? '' : 'bottom-0'
       } flex flex-col overflow-hidden overscroll-none touch-none bg-[#EEF1F5] text-slate-900 transition-colors duration-150 dark:bg-slate-950 dark:text-slate-100`}
     >
       {/* Clean 3-zone Top Bar absorbing top safe-area / status bar */}
