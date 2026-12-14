@@ -22,7 +22,7 @@ export default defineConfig(() => {
           name: 'Arrowway',
           short_name: 'Arrowway',
           description: 'A procedural arrow maze puzzle game where clear arrows snake off the screen and blocked arrows recoil on impact.',
-          theme_color: '#0F172A',
+          theme_color: '#FFFFFF',
           background_color: '#EEF1F5',
           display: 'standalone',
           start_url: base,

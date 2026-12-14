@@ -40,15 +40,12 @@
             : (parsed && parsed.darkMode === true ? 'dark' : 'system');
           var systemDark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
           var isDark = mode === 'dark' || (mode === 'system' && systemDark);
-          var ua = navigator.userAgent || '';
-          var isIOS = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1);
-          var isStandalone = navigator.standalone === true || (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches);
 
           document.documentElement.classList.toggle('dark', isDark);
           document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
-            meta.setAttribute('content', (isDark || (isIOS && isStandalone)) ? '#0F172A' : '#FFFFFF');
+            meta.setAttribute('content', isDark ? '#0F172A' : '#FFFFFF');
           }
         } catch (e) {}
       })();
