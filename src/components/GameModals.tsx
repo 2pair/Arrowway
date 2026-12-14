@@ -81,28 +81,31 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 : `You ran out of lives on ${diffLabel} Level ${level}.`}
             </p>
             {isVictory && artwork && (
-              <p
-                className="mt-1.5 truncate text-xs leading-normal text-slate-500 dark:text-slate-400"
-                title={`${artwork.title} — ${artwork.artistDisplay}${artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}`}
-              >
-                {isSafeArtworkUrl(artwork.artworkUrl) ? (
-                  <a
-                    href={artwork.artworkUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex max-w-[55%] items-baseline gap-1 truncate font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400 align-bottom"
-                  >
-                    <span className="truncate">{artwork.title}</span>
-                    <ExternalLink className="h-3 w-3 shrink-0 self-center" aria-hidden="true" />
-                  </a>
-                ) : (
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">{artwork.title}</span>
-                )}
-                <span>
-                  {' '}— {artwork.artistDisplay}
+              <div className="mt-2 text-xs leading-normal">
+                <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                  {isSafeArtworkUrl(artwork.artworkUrl) ? (
+                    <a
+                      href={artwork.artworkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex max-w-full items-center gap-1 text-slate-800 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400"
+                      title={artwork.title}
+                    >
+                      <span className="truncate">{artwork.title}</span>
+                      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span title={artwork.title}>{artwork.title}</span>
+                  )}
+                </div>
+                <div
+                  className="mt-0.5 truncate text-slate-500 dark:text-slate-400"
+                  title={`${artwork.artistDisplay}${artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}`}
+                >
+                  {artwork.artistDisplay}
                   {artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}
-                </span>
-              </p>
+                </div>
+              </div>
             )}
           </div>
         </div>

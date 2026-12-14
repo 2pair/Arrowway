@@ -44,7 +44,6 @@ import {
 import {
   ArtworkPuzzleData,
   getCachedPuzzleArtwork,
-  isSafeArtworkUrl,
   loadPuzzleArtwork,
   prefetchCurrentLevelsArt,
   prefetchPuzzleArtwork,
@@ -1589,38 +1588,6 @@ export default function App() {
               </button>
             </div>
           </div>
-
-          {prefs.artMode && (artData || artLoading) && (
-            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 px-0.5 text-[11px] leading-tight sm:mb-2 sm:text-xs">
-              {artLoading && !artData ? (
-                <span className="truncate font-medium text-slate-500 dark:text-slate-400">
-                  Loading artwork…
-                </span>
-              ) : artData ? (
-                <span
-                  className="truncate font-medium text-slate-600 dark:text-slate-300"
-                  title={`${artData.title} — ${artData.artistDisplay}${artData.dateDisplay ? ` · ${artData.dateDisplay}` : ''}`}
-                >
-                  {showOriginalArt && isSafeArtworkUrl(artData.artworkUrl) ? (
-                    <a
-                      href={artData.artworkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-semibold text-slate-800 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 dark:text-slate-100 dark:decoration-slate-600 dark:hover:text-blue-400"
-                    >
-                      {artData.title}
-                    </a>
-                  ) : (
-                    <span>{artData.title}</span>
-                  )}
-                  <span>
-                    {' '}— {artData.artistDisplay}
-                    {artData.dateDisplay ? ` · ${artData.dateDisplay}` : ''}
-                  </span>
-                </span>
-              ) : null}
-            </div>
-          )}
 
           {/* Viewport-filling Arrow Maze Canvas + Compact Progress & Zoom Footer */}
           <div className="relative flex w-full flex-1 min-h-0 flex-col">
