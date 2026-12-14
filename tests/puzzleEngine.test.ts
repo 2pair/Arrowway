@@ -631,3 +631,31 @@ test('mapClientPointToGridCell treats entire grid cell (including inside corners
     { c: 7, r: 9 }
   );
 });
+
+test('rapid sequential taps clear in-flight arrows without blocking or losing state', () => {
+  const board = generatePuzzle('classic', 1);
+  const solveOrder = computeSolveOrder(board.arrows, board.cols, board.rows);
+  assert.ok(solveOrder.length === board.arrows.length, 'Solve order should contain all arrows');
+
+  // Simulate fast sequential user input where taps arrive while previous arrows are in flight
+  const clearedIds = new Set<string>();
+  const clearedOrder: string[] = [];
+  let cellMap = buildCellMap(board.arrows);
+
+  for (const arrowId of solveOrder) {
+    const arrow = board.arrows.find((a) => a.id === arrowId);
+    assert.ok(arrow, `Arrow ${arrowId} must exist`);
+
+    // Prior arrow is still "in-flight" (animating), but cellMap is updated synchronously
+    const collision = findRayCollision(arrow, cellMap, board.cols, board.rows);
+    assert.equal(collision, null, `Arrow ${arrowId} must not be blocked by in-flight arrows`);
+
+    clearedIds.add(arrow.id);
+    clearedOrder.push(arrow.id);
+    cellMap = buildCellMap(board.arrows.filter((a) => !clearedIds.has(a.id)));
+  }
+
+  assert.equal(clearedOrder.length, board.arrows.length);
+  assert.deepEqual(clearedOrder, solveOrder);
+});
+

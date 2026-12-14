@@ -334,6 +334,26 @@ export default function App() {
     [remainingArrows]
   );
 
+  const clearedOrderRef = useRef<string[]>(clearedOrder);
+  const clearedIdsRef = useRef<Set<string>>(clearedIds);
+  const activeCellMapRef = useRef<Map<number, string>>(activeCellMap);
+  const mistakesRef = useRef<number>(mistakes);
+  const hintsUsedRef = useRef<number>(hintsUsed);
+  const livesRemainingRef = useRef<number>(livesRemaining);
+  const comboStreakRef = useRef<number>(comboStreak);
+  const startedAtRef = useRef<number | null>(startedAt);
+  const accumulatedMsRef = useRef<number>(accumulatedMs);
+
+  clearedOrderRef.current = clearedOrder;
+  clearedIdsRef.current = clearedIds;
+  activeCellMapRef.current = activeCellMap;
+  mistakesRef.current = mistakes;
+  hintsUsedRef.current = hintsUsed;
+  livesRemainingRef.current = livesRemaining;
+  comboStreakRef.current = comboStreak;
+  startedAtRef.current = startedAt;
+  accumulatedMsRef.current = accumulatedMs;
+
   const cancelTimersAndReplay = useCallback(() => {
     if (pendingOutcomeTimer.current !== null) {
       window.clearTimeout(pendingOutcomeTimer.current);
@@ -587,6 +607,9 @@ export default function App() {
         setBoard(nextBoard);
       }
       setClearedOrder([]);
+      clearedOrderRef.current = [];
+      clearedIdsRef.current = new Set();
+      activeCellMapRef.current = buildCellMap(targetBoard.arrows);
       setExitingAnims([]);
       setErrorPulse(null);
       setHintArrowId(null);
@@ -598,11 +621,17 @@ export default function App() {
       setStatus(nextStatus);
       setCanResumeFromMenuBtn(false);
       setLivesRemaining(MAX_LIVES);
+      livesRemainingRef.current = MAX_LIVES;
       setMistakes(0);
+      mistakesRef.current = 0;
       setHintsUsed(0);
+      hintsUsedRef.current = 0;
       setComboStreak(0);
+      comboStreakRef.current = 0;
       setAccumulatedMs(0);
+      accumulatedMsRef.current = 0;
       setStartedAt(null);
+      startedAtRef.current = null;
       setElapsedMs(0);
 
       setPrefs((prev) => {
@@ -684,6 +713,12 @@ export default function App() {
           replayTargetOrderRef.current = null;
           setIsReplaying(false);
           setIsResumeReplaying(false);
+          const finalOrder = [...initialClearedOrder, ...animateIds];
+          clearedOrderRef.current = finalOrder;
+          clearedIdsRef.current = new Set(finalOrder);
+          activeCellMapRef.current = buildCellMap(
+            board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+          );
           onComplete();
         } else {
           replayRafRef.current = requestAnimationFrame(stepReplay);
@@ -830,15 +865,30 @@ export default function App() {
     setElapsedMs(save.elapsedMs);
     setStatus('PLAYING');
 
+    clearedOrderRef.current = validClearedOrder;
+    clearedIdsRef.current = new Set(validClearedOrder);
+    activeCellMapRef.current = buildCellMap(
+      board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+    );
+    livesRemainingRef.current = Math.max(1, save.livesRemaining);
+    mistakesRef.current = save.mistakes;
+    hintsUsedRef.current = save.hintsUsed;
+    comboStreakRef.current = 0;
+    accumulatedMsRef.current = save.elapsedMs;
+
     if (isResumingLastOpenedPuzzle || validClearedOrder.length === 0 || autoSolveEnabled) {
       setClearedOrder(validClearedOrder);
-      setStartedAt(save.elapsedMs > 0 || validClearedOrder.length > 0 ? Date.now() : null);
+      const startTimestamp = save.elapsedMs > 0 || validClearedOrder.length > 0 ? Date.now() : null;
+      setStartedAt(startTimestamp);
+      startedAtRef.current = startTimestamp;
       return;
     }
 
     // Play staggered cleared-arrows replay animation
     startStaggeredReplay([], validClearedOrder, arrowById, true, () => {
-      setStartedAt(Date.now());
+      const now = Date.now();
+      setStartedAt(now);
+      startedAtRef.current = now;
     });
   }, [
     prefs.savesByPuzzle,
@@ -866,10 +916,17 @@ export default function App() {
     setIsResumeReplaying(false);
     setExitingAnims([]);
     if (targetOrder && targetOrder.length > 0) {
+      clearedOrderRef.current = targetOrder;
+      clearedIdsRef.current = new Set(targetOrder);
+      activeCellMapRef.current = buildCellMap(
+        board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+      );
       setClearedOrder(targetOrder);
     }
-    setStartedAt(Date.now());
-  }, [isResumeReplaying]);
+    const now = Date.now();
+    setStartedAt(now);
+    startedAtRef.current = now;
+  }, [board.arrows, isResumeReplaying]);
 
   // Automatically solve active puzzles using the staggered replay animation when toggle is enabled
   useEffect(() => {
@@ -1250,49 +1307,69 @@ export default function App() {
         status !== 'PLAYING' ||
         isReplaying ||
         pendingOutcomeTimer.current !== null ||
-        (prefs.livesEnabled && livesRemaining <= 0) ||
-        clearedIds.has(arrow.id)
+        (prefs.livesEnabled && livesRemainingRef.current <= 0) ||
+        clearedIdsRef.current.has(arrow.id)
       ) {
         return;
       }
 
       const clickNow = Date.now();
-      const effectiveStart = startedAt ?? clickNow;
-      if (startedAt === null) {
+      const effectiveStart = startedAtRef.current ?? clickNow;
+      if (startedAtRef.current === null) {
+        startedAtRef.current = clickNow;
         setStartedAt(clickNow);
       }
-      const currentElapsed = accumulatedMs + (clickNow - effectiveStart);
+      const currentElapsed = accumulatedMsRef.current + (clickNow - effectiveStart);
 
       setHintArrowId(null);
 
-      const collision = findRayCollision(arrow, activeCellMap, board.cols, board.rows);
+      // Ray collision evaluated against real-time cell map (cleared in-flight arrows do not block)
+      const collision = findRayCollision(arrow, activeCellMapRef.current, board.cols, board.rows);
 
       if (!collision) {
-        const nextOrder = [...clearedOrder, arrow.id];
+        clearedIdsRef.current.add(arrow.id);
+        const nextOrder = [...clearedOrderRef.current, arrow.id];
+        clearedOrderRef.current = nextOrder;
+
+        // Synchronously update cell map so subsequent fast taps while this arrow is in-flight immediately clear without blocking
+        activeCellMapRef.current = buildCellMap(
+          board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+        );
+
+        const nextCombo = comboStreakRef.current + 1;
+        comboStreakRef.current = nextCombo;
+        setComboStreak(nextCombo);
+
         setClearedOrder(nextOrder);
         setExitingAnims((prev) => [
           ...prev.filter((a) => a.arrow.id !== arrow.id),
           { arrow, startedAt: performance.now() },
         ]);
-        soundEngine.playEscape(comboStreak);
-        setComboStreak((c) => c + 1);
+        soundEngine.playEscape(nextCombo - 1);
 
         if (nextOrder.length === board.arrows.length) {
-          completePuzzleSequence(board, currentElapsed, mistakes, hintsUsed);
+          completePuzzleSequence(
+            board,
+            currentElapsed,
+            mistakesRef.current,
+            hintsUsedRef.current
+          );
         } else {
           saveInProgressSnapshot(
             board,
             nextOrder,
-            mistakes,
-            hintsUsed,
-            livesRemaining,
+            mistakesRef.current,
+            hintsUsedRef.current,
+            livesRemainingRef.current,
             currentElapsed
           );
         }
       } else {
         soundEngine.playBlockedError();
+        comboStreakRef.current = 0;
         setComboStreak(0);
-        const nextMistakes = mistakes + 1;
+        const nextMistakes = mistakesRef.current + 1;
+        mistakesRef.current = nextMistakes;
         setMistakes(nextMistakes);
         setErrorPulse({
           key: errorKeyCounter.current++,
@@ -1304,13 +1381,16 @@ export default function App() {
         });
 
         if (prefs.livesEnabled) {
-          const nextLives = Math.max(0, livesRemaining - 1);
+          const nextLives = Math.max(0, livesRemainingRef.current - 1);
+          livesRemainingRef.current = nextLives;
           setLivesRemaining(nextLives);
           setHeartShakeKey((k) => k + 1);
 
           if (nextLives === 0) {
             setAccumulatedMs(currentElapsed);
+            accumulatedMsRef.current = currentElapsed;
             setStartedAt(null);
+            startedAtRef.current = null;
             setElapsedMs(currentElapsed);
             cancelTimersAndReplay();
             lastOpenedPuzzleKeyRef.current = null;
@@ -1331,9 +1411,9 @@ export default function App() {
           } else {
             saveInProgressSnapshot(
               board,
-              clearedOrder,
+              clearedOrderRef.current,
               nextMistakes,
-              hintsUsed,
+              hintsUsedRef.current,
               nextLives,
               currentElapsed
             );
@@ -1341,10 +1421,10 @@ export default function App() {
         } else {
           saveInProgressSnapshot(
             board,
-            clearedOrder,
+            clearedOrderRef.current,
             nextMistakes,
-            hintsUsed,
-            livesRemaining,
+            hintsUsedRef.current,
+            livesRemainingRef.current,
             currentElapsed
           );
         }
@@ -1353,17 +1433,8 @@ export default function App() {
     [
       status,
       isReplaying,
-      clearedIds,
-      clearedOrder,
-      startedAt,
-      accumulatedMs,
       board,
-      activeCellMap,
-      comboStreak,
-      mistakes,
-      hintsUsed,
       prefs.livesEnabled,
-      livesRemaining,
       cancelTimersAndReplay,
       completePuzzleSequence,
       saveInProgressSnapshot,
@@ -1375,39 +1446,35 @@ export default function App() {
       status !== 'PLAYING' ||
       isReplaying ||
       pendingOutcomeTimer.current !== null ||
-      (prefs.livesEnabled && livesRemaining <= 0)
+      (prefs.livesEnabled && livesRemainingRef.current <= 0)
     ) {
       return;
     }
-    if (remainingArrows.length === 0) return;
+    const currentRemaining = board.arrows.filter((a) => !clearedIdsRef.current.has(a.id));
+    if (currentRemaining.length === 0) return;
 
-    const freeIds = getFreeArrowIds(remainingArrows, board.cols, board.rows, activeCellMap);
+    const freeIds = getFreeArrowIds(currentRemaining, board.cols, board.rows, activeCellMapRef.current);
     if (freeIds.length === 0) return;
 
     const candidate = freeIds.find((id) => id !== hintArrowId) ?? freeIds[0];
     setHintArrowId(candidate);
-    const nextHints = hintsUsed + 1;
+    const nextHints = hintsUsedRef.current + 1;
+    hintsUsedRef.current = nextHints;
     setHintsUsed(nextHints);
     saveInProgressSnapshot(
       board,
-      clearedOrder,
-      mistakes,
+      clearedOrderRef.current,
+      mistakesRef.current,
       nextHints,
-      livesRemaining,
+      livesRemainingRef.current,
       getCurrentElapsed()
     );
   }, [
     status,
     isReplaying,
     board,
-    remainingArrows,
-    activeCellMap,
-    clearedOrder,
     hintArrowId,
-    hintsUsed,
-    mistakes,
     prefs.livesEnabled,
-    livesRemaining,
     getCurrentElapsed,
     saveInProgressSnapshot,
   ]);

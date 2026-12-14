@@ -554,18 +554,30 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     width: 0,
     height: 0,
   });
-  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const dragStateRef = useRef<{
+  interface ActivePointerRecord {
+    id: number;
+    pointerType: string;
     startX: number;
     startY: number;
     lastX: number;
     lastY: number;
-    pinchStartDist: number;
-    pinchStartScale: number;
+    prevX: number;
+    prevY: number;
+    startTime: number;
+    isDragOrPinch: boolean;
+  }
+
+  const activePointersRef = useRef<Map<number, ActivePointerRecord>>(new Map());
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startScale: number;
     lastMidX: number;
     lastMidY: number;
+    isPinching: boolean;
   } | null>(null);
-  const suppressNextClickRef = useRef(false);
+  const lastHandledTapTimeRef = useRef<number>(0);
+  const locallyClearedIdsRef = useRef<Set<string>>(new Set(clearedIds));
+  locallyClearedIdsRef.current = new Set(clearedIds);
   const transformRef = useRef(transform);
   transformRef.current = transform;
   const showOriginalArtRef = useRef(showOriginalArt);
@@ -658,39 +670,34 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     const el = containerRef.current;
     if (!el) return;
 
-    if (pointersRef.current.size === 0) {
-      suppressNextClickRef.current = false;
-    }
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    activePointersRef.current.set(e.pointerId, {
+      id: e.pointerId,
+      pointerType: e.pointerType,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      prevX: e.clientX,
+      prevY: e.clientY,
+      startTime: performance.now(),
+      isDragOrPinch: false,
+    });
 
-    const pts = Array.from(pointersRef.current.values()) as { x: number; y: number }[];
-    if (pts.length === 1) {
-      dragStateRef.current = {
-        startX: pts[0].x,
-        startY: pts[0].y,
-        lastX: pts[0].x,
-        lastY: pts[0].y,
-        pinchStartDist: 0,
-        pinchStartScale: transformRef.current.scale,
-        lastMidX: pts[0].x,
-        lastMidY: pts[0].y,
-      };
-    } else if (pts.length === 2) {
-      suppressNextClickRef.current = true;
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length === 2) {
+      const dist = Math.hypot(pts[1].lastX - pts[0].lastX, pts[1].lastY - pts[0].lastY);
       const rect = el.getBoundingClientRect();
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
-      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
-      dragStateRef.current = {
-        startX: midX,
-        startY: midY,
-        lastX: midX,
-        lastY: midY,
-        pinchStartDist: Math.max(10, dist),
-        pinchStartScale: transformRef.current.scale,
+      const midX = (pts[0].lastX + pts[1].lastX) / 2 - rect.left;
+      const midY = (pts[0].lastY + pts[1].lastY) / 2 - rect.top;
+      pinchStateRef.current = {
+        startDist: Math.max(10, dist),
+        startScale: transformRef.current.scale,
         lastMidX: midX,
         lastMidY: midY,
+        isPinching: false,
       };
+    } else if (pts.length !== 2) {
+      pinchStateRef.current = null;
     }
   };
 
@@ -700,7 +707,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       return;
     }
 
-    if (e.pointerType === 'mouse' && pointersRef.current.size === 0) {
+    if (e.pointerType === 'mouse' && activePointersRef.current.size === 0) {
       if (disabled) {
         setHoveredArrowId((prev) => (prev === null ? prev : null));
       } else {
@@ -710,79 +717,96 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       }
     }
 
-    if (!pointersRef.current.has(e.pointerId)) return;
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const currentPtr = activePointersRef.current.get(e.pointerId);
+    if (!currentPtr) return;
+    currentPtr.lastX = e.clientX;
+    currentPtr.lastY = e.clientY;
 
     const el = containerRef.current;
-    const ds = dragStateRef.current;
-    if (!el || !ds) return;
+    if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const pts = Array.from(pointersRef.current.values()) as { x: number; y: number }[];
-
+    const pts = Array.from(activePointersRef.current.values());
     const curMaxZoom = getMaxZoom(board.cols, board.rows, rect.width, rect.height);
 
-    if (pts.length >= 2) {
-      suppressNextClickRef.current = true;
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
-      const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
-      const targetScale = ds.pinchStartScale * (dist / ds.pinchStartDist);
-      const prevMidX = ds.lastMidX;
-      const prevMidY = ds.lastMidY;
-      ds.lastMidX = midX;
-      ds.lastMidY = midY;
+    if (pts.length >= 2 && pinchStateRef.current) {
+      const ps = pinchStateRef.current;
+      const dist = Math.hypot(pts[1].lastX - pts[0].lastX, pts[1].lastY - pts[0].lastY);
+      const midX = (pts[0].lastX + pts[1].lastX) / 2 - rect.left;
+      const midY = (pts[0].lastY + pts[1].lastY) / 2 - rect.top;
 
-      onTransformChange((prev) => {
-        const nextScale = Math.min(curMaxZoom, Math.max(MIN_ZOOM, targetScale));
-        const bx = (prevMidX - prev.panX) / prev.scale;
-        const by = (prevMidY - prev.panY) / prev.scale;
-        const nextPanX = midX - bx * nextScale;
-        const nextPanY = midY - by * nextScale;
-        return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height, curMaxZoom, viewBox);
-      });
+      const distDelta = Math.abs(dist - ps.startDist);
+      const midDelta = Math.hypot(midX - ps.lastMidX, midY - ps.lastMidY);
+
+      if (ps.isPinching || distDelta > 12 || midDelta > 14) {
+        ps.isPinching = true;
+        pts[0].isDragOrPinch = true;
+        pts[1].isDragOrPinch = true;
+
+        const targetScale = ps.startScale * (dist / ps.startDist);
+        const prevMidX = ps.lastMidX;
+        const prevMidY = ps.lastMidY;
+        ps.lastMidX = midX;
+        ps.lastMidY = midY;
+
+        onTransformChange((prev) => {
+          const nextScale = Math.min(curMaxZoom, Math.max(MIN_ZOOM, targetScale));
+          const bx = (prevMidX - prev.panX) / prev.scale;
+          const by = (prevMidY - prev.panY) / prev.scale;
+          const nextPanX = midX - bx * nextScale;
+          const nextPanY = midY - by * nextScale;
+          return clampTransform(nextScale, nextPanX, nextPanY, rect.width, rect.height, curMaxZoom, viewBox);
+        });
+      }
     } else if (pts.length === 1) {
-      const dx = pts[0].x - ds.lastX;
-      const dy = pts[0].y - ds.lastY;
-      const totalDist = Math.hypot(pts[0].x - ds.startX, pts[0].y - ds.startY);
-      ds.lastX = pts[0].x;
-      ds.lastY = pts[0].y;
+      const ptr = pts[0];
+      const totalDist = Math.hypot(ptr.lastX - ptr.startX, ptr.lastY - ptr.startY);
+      const isMouse = ptr.pointerType === 'mouse';
+      const dragThreshold = isMouse ? 6 : (transformRef.current.scale > 1.001 ? 16 : 22);
 
       if (transformRef.current.scale > 1.001) {
-        if (totalDist > 6) {
-          suppressNextClickRef.current = true;
-          onTransformChange((prev) =>
-            clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height, curMaxZoom, viewBox)
-          );
+        if (ptr.isDragOrPinch || totalDist > dragThreshold) {
+          ptr.isDragOrPinch = true;
+          const dx = ptr.lastX - ptr.prevX;
+          const dy = ptr.lastY - ptr.prevY;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            onTransformChange((prev) =>
+              clampTransform(prev.scale, prev.panX + dx, prev.panY + dy, rect.width, rect.height, curMaxZoom, viewBox)
+            );
+          }
         }
-      } else if (totalDist > 12) {
-        suppressNextClickRef.current = true;
+      } else if (totalDist > dragThreshold) {
+        ptr.isDragOrPinch = true;
       }
     }
+
+    currentPtr.prevX = currentPtr.lastX;
+    currentPtr.prevY = currentPtr.lastY;
   };
 
   const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(e.pointerId);
-    const pts = Array.from(pointersRef.current.values()) as { x: number; y: number }[];
+    const ptr = activePointersRef.current.get(e.pointerId);
+    activePointersRef.current.delete(e.pointerId);
 
-    if (pts.length === 1) {
-      dragStateRef.current = {
-        startX: pts[0].x,
-        startY: pts[0].y,
-        lastX: pts[0].x,
-        lastY: pts[0].y,
-        pinchStartDist: 0,
-        pinchStartScale: transformRef.current.scale,
-        lastMidX: pts[0].x,
-        lastMidY: pts[0].y,
-      };
-    } else if (pts.length === 0) {
-      dragStateRef.current = null;
-      if (suppressNextClickRef.current) {
-        window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-        }, 60);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+
+    if (e.type === 'pointercancel' || !ptr) {
+      return;
+    }
+
+    // Direct, instant tap registration on pointer lift (0ms latency, zero synthetic click drops)
+    if (!ptr.isDragOrPinch && !disabled && !showOriginalArtRef.current) {
+      const arrow =
+        getArrowAtClientPoint(ptr.startX, ptr.startY) ??
+        getArrowAtClientPoint(ptr.lastX, ptr.lastY);
+
+      if (arrow) {
+        lastHandledTapTimeRef.current = performance.now();
+        locallyClearedIdsRef.current.add(arrow.id);
+        onArrowClick(arrow);
       }
     }
   };
@@ -792,17 +816,22 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   };
 
   const handleClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (suppressNextClickRef.current) {
+    // If the tap was already handled on pointerup within 450ms, swallow the synthetic click
+    if (performance.now() - lastHandledTapTimeRef.current < 450) {
       e.stopPropagation();
       e.preventDefault();
-      suppressNextClickRef.current = false;
     }
   };
 
   const handleBoardClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (disabled || showOriginalArtRef.current || suppressNextClickRef.current) return;
+    if (performance.now() - lastHandledTapTimeRef.current < 450) {
+      return;
+    }
+    if (disabled || showOriginalArtRef.current) return;
     const arrow = getArrowAtClientPoint(e.clientX, e.clientY);
     if (arrow) {
+      lastHandledTapTimeRef.current = performance.now();
+      locallyClearedIdsRef.current.add(arrow.id);
       onArrowClick(arrow);
     }
   };
@@ -1040,7 +1069,9 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
         board.rows
       );
       if (!cell) return null;
-      return activeArrowByCell.get(cell.r * board.cols + cell.c) ?? null;
+      const hit = activeArrowByCell.get(cell.r * board.cols + cell.c) ?? null;
+      if (!hit || locallyClearedIdsRef.current.has(hit.id)) return null;
+      return hit;
     },
     [activeArrowByCell, board.cols, board.rows, gridLayout.originX, gridLayout.originY, gridLayout.cellSize]
   );
