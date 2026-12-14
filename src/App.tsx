@@ -1348,6 +1348,11 @@ export default function App() {
         soundEngine.playEscape(nextCombo - 1);
 
         if (nextOrder.length === board.arrows.length) {
+          setAccumulatedMs(currentElapsed);
+          accumulatedMsRef.current = currentElapsed;
+          setStartedAt(null);
+          startedAtRef.current = null;
+          setElapsedMs(currentElapsed);
           completePuzzleSequence(
             board,
             currentElapsed,
