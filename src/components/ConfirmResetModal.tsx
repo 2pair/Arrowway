@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { DifficultyId } from '../types/game';
+import { ModalFrame } from './ModalFrame';
 
 interface ConfirmResetModalProps {
   open: boolean;
@@ -22,22 +23,15 @@ export const ConfirmResetModal: React.FC<ConfirmResetModalProps> = ({
   onConfirm,
   onCancel,
 }) => {
-  if (!open) return null;
-
   const diffLabel = DIFFICULTY_CONFIGS[difficulty].label;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4 backdrop-blur-[2px] dark:bg-black/65"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-reset-title"
-      onClick={onCancel}
+    <ModalFrame
+      open={open}
+      labelledBy="confirm-reset-title"
+      onBackdropClick={onCancel}
+      panelClassName="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900"
     >
-      <div
-        className="animate-modal-enter w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-start gap-3.5">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
             <AlertTriangle className="h-5 w-5" />
@@ -74,7 +68,6 @@ export const ConfirmResetModal: React.FC<ConfirmResetModalProps> = ({
             <span>Reset Level</span>
           </button>
         </div>
-      </div>
-    </div>
+    </ModalFrame>
   );
 };

@@ -2,7 +2,8 @@ import React from 'react';
 import { RotateCcw, ArrowRight, CheckCircle2, HeartCrack, ExternalLink } from 'lucide-react';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { DifficultyId, GameStatus } from '../types/game';
-import { ArtworkMetadata } from '../utils/artMode';
+import { ArtworkMetadata, isSafeArtworkUrl } from '../utils/artMode';
+import { ModalFrame } from './ModalFrame';
 
 interface GameModalsProps {
   status: GameStatus;
@@ -15,6 +16,7 @@ interface GameModalsProps {
   hintsUsed: number;
   livesEnabled: boolean;
   livesRemaining: number;
+  clearedArrows?: number;
   totalArrows: number;
   artwork?: ArtworkMetadata | null;
   onNextLevel: () => void;
@@ -40,26 +42,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
   hintsUsed,
   livesEnabled,
   livesRemaining,
+  clearedArrows = 0,
   totalArrows,
   artwork = null,
   onNextLevel,
   onRetrySame,
   onMainMenu,
 }) => {
-  if (status !== 'VICTORY' && status !== 'GAME_OVER') return null;
-
+  const isOpen = status === 'VICTORY' || status === 'GAME_OVER';
   const isVictory = status === 'VICTORY';
   const isPerfect = isVictory && mistakes === 0 && hintsUsed === 0;
   const diffLabel = DIFFICULTY_CONFIGS[difficulty].label;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 px-4 backdrop-blur-[2px] dark:bg-black/65"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="game-modal-title"
+    <ModalFrame
+      open={isOpen}
+      labelledBy="game-modal-title"
+      backdropClassName="bg-slate-900/35 dark:bg-black/65"
+      panelClassName="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900"
     >
-      <div className="animate-modal-enter w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-start gap-3.5">
           <div
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
@@ -81,15 +82,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </p>
             {isVictory && artwork && (
               <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                <a
-                  href={artwork.artworkUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-baseline gap-1 font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400"
-                >
-                  <span>{artwork.title}</span>
-                  <ExternalLink className="h-3 w-3 shrink-0 self-center" aria-hidden="true" />
-                </a>
+                {isSafeArtworkUrl(artwork.artworkUrl) ? (
+                  <a
+                    href={artwork.artworkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-baseline gap-1 font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400"
+                  >
+                    <span>{artwork.title}</span>
+                    <ExternalLink className="h-3 w-3 shrink-0 self-center" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">{artwork.title}</span>
+                )}
                 <span>
                   {' '}— {artwork.artistDisplay}
                   {artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}
@@ -99,32 +104,67 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-3 gap-4 border-y border-slate-100 py-4 dark:border-slate-800">
-          <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {hideTimer ? 'Arrows' : 'Time'}
+        {isVictory ? (
+          <div className="mt-6 grid grid-cols-3 gap-4 border-y border-slate-100 py-4 dark:border-slate-800">
+            <div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {hideTimer ? 'Arrows' : 'Time'}
+              </div>
+              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {hideTimer ? totalArrows : formatDuration(elapsedMs)}
+              </div>
             </div>
-            <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {hideTimer ? totalArrows : formatDuration(elapsedMs)}
+            <div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {hideErrors ? (livesEnabled ? 'Hints' : 'Mode') : 'Errors'}
+              </div>
+              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {hideErrors ? (livesEnabled ? hintsUsed : diffLabel) : mistakes}
+              </div>
+            </div>
+            <div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {livesEnabled ? 'Lives Left' : 'Hints'}
+              </div>
+              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {livesEnabled ? `${livesRemaining} / 3` : hintsUsed}
+              </div>
             </div>
           </div>
-          <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {hideErrors ? (livesEnabled ? 'Hints' : 'Mode') : 'Errors'}
+        ) : (
+          <div
+            className={`mt-6 grid gap-4 border-y border-slate-100 py-4 dark:border-slate-800 ${
+              hideTimer ? 'grid-cols-2' : 'grid-cols-3'
+            }`}
+          >
+            {!hideTimer && (
+              <div>
+                <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Time
+                </div>
+                <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {formatDuration(elapsedMs)}
+                </div>
+              </div>
+            )}
+            <div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Hints
+              </div>
+              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {hintsUsed}
+              </div>
             </div>
-            <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {hideErrors ? (livesEnabled ? hintsUsed : diffLabel) : mistakes}
+            <div>
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Arrows Cleared
+              </div>
+              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+                {clearedArrows} / {totalArrows}
+              </div>
             </div>
           </div>
-          <div>
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {livesEnabled ? 'Lives Left' : 'Hints'}
-            </div>
-            <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
-              {livesEnabled ? `${livesRemaining} / 3` : hintsUsed}
-            </div>
-          </div>
-        </div>
+        )}
 
         <div className="mt-6 flex items-center justify-between gap-3">
           <button
@@ -167,7 +207,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalFrame>
   );
 };

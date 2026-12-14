@@ -86,6 +86,59 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'sync-cleveland-accessions',
+        apply: 'build',
+        async buildStart(): Promise<void> {
+          const outFile = path.resolve(__dirname, 'src/data/clevelandAccessions.json');
+          try {
+            const accessions: string[] = [];
+            let skip = 0;
+            const limit = 500;
+            while (true) {
+              const url = `https://openaccess-api.clevelandart.org/api/artworks/?cc0=1&has_image=1&type=Painting&currently_on_view=1&limit=${limit}&skip=${skip}&fields=accession_number`;
+              const res = await fetch(url, {
+                signal: AbortSignal.timeout(12000),
+                headers: {
+                  Accept: 'application/json',
+                  'User-Agent': 'Arrowway-Build/1.0',
+                },
+              });
+              if (!res.ok) {
+                throw new Error(`HTTP ${res.status}`);
+              }
+              const json = (await res.json()) as {
+                info?: { total?: number };
+                data?: Array<{ accession_number?: string }>;
+              };
+              const batch = Array.isArray(json.data) ? json.data : [];
+              for (const item of batch) {
+                const acc = typeof item?.accession_number === 'string' ? item.accession_number.trim() : '';
+                if (acc && /^[A-Za-z0-9._-]+$/.test(acc)) {
+                  accessions.push(acc);
+                }
+              }
+              const total = typeof json.info?.total === 'number' ? json.info.total : accessions.length;
+              skip += batch.length;
+              if (batch.length === 0 || skip >= total) break;
+            }
+
+            if (accessions.length > 0) {
+              const nextContent = `${JSON.stringify(accessions, null, 2)}\n`;
+              fs.mkdirSync(path.dirname(outFile), {recursive: true});
+              const prevContent = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
+              if (prevContent !== nextContent) {
+                fs.writeFileSync(outFile, nextContent, 'utf8');
+              }
+            }
+          } catch (err) {
+            if (!fs.existsSync(outFile)) {
+              throw err;
+            }
+            console.warn('[sync-cleveland-accessions] Using existing clevelandAccessions.json:', err instanceof Error ? err.message : err);
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

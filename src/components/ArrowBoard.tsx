@@ -3,17 +3,19 @@ import {
   ARROW_INK_COLOR,
   ARROW_INK_HOVER,
   ArrowTrack,
-  buildArrowTrack,
+  BOARD_PADDING,
   ERROR_COLOR,
-  getArrowheadPath,
+  getBoardArrowGeometry,
   getBoardViewBox,
   getCellCenter,
+  RestSlice,
   sliceArrowAtOffset,
 } from '../engine/geometry';
 import { DIR_DELTA } from '../engine/puzzleGenerator';
 import { ArrowEntity, GridCoord, PuzzleBoard } from '../types/game';
 import {
   ArtworkPuzzleData,
+  computeFullArtBounds,
   computeMosaicPixelDelayMs,
   PIXEL_FADE_DURATION_MS,
 } from '../utils/artMode';
@@ -54,13 +56,6 @@ export interface ArrowBoardProps {
   onMaxZoomChange?: (maxZoom: number) => void;
   onArrowClick: (arrow: ArrowEntity) => void;
   onExitComplete: (arrowId: string) => void;
-}
-
-interface RestSlice {
-  pathD: string;
-  headX: number;
-  headY: number;
-  headAngleDeg: number;
 }
 
 export const MIN_ZOOM = 1;
@@ -161,7 +156,7 @@ interface ActiveArrowProps {
   hoverColor: string;
   errorColor: string;
   blockingColor: string;
-  hintColor: string;
+  hintGreen: string;
   onClick: (arrow: ArrowEntity) => void;
 }
 
@@ -178,7 +173,7 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
   hoverColor,
   errorColor,
   blockingColor,
-  hintColor,
+  hintGreen,
   onClick,
 }) => {
   const groupRef = useRef<SVGGElement | null>(null);
@@ -187,17 +182,22 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
   const hitRef = useRef<SVGPathElement | null>(null);
 
   useLayoutEffect(() => {
-    const color = isBlockingFlash ? blockingColor : inkColor;
+    const color = isBlockingFlash ? blockingColor : isHinted ? hintGreen : inkColor;
     if (pathRef.current) {
       pathRef.current.setAttribute('d', rest.pathD);
       pathRef.current.setAttribute('stroke', color);
+      if (!isHinted) {
+        pathRef.current.setAttribute('stroke-width', track.strokeWidth.toFixed(2));
+      }
     }
     if (headRef.current) {
-      headRef.current.setAttribute(
-        'transform',
-        `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
-      );
       headRef.current.setAttribute('fill', color);
+      if (!isHinted) {
+        headRef.current.setAttribute(
+          'transform',
+          `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
+        );
+      }
     }
     if (hitRef.current) {
       hitRef.current.setAttribute('d', rest.pathD);
@@ -205,7 +205,69 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
     if (groupRef.current) {
       groupRef.current.removeAttribute('transform');
     }
-  }, [rest, isBlockingFlash, blockingColor, inkColor]);
+  }, [rest, isBlockingFlash, isHinted, blockingColor, inkColor, hintGreen, track.strokeWidth]);
+
+  // Dynamic grow-and-shrink animation when hinted:
+  // Normal size (1.0x stroke, 1.0x head) <-> Large size (2.325x stroke, 1.95x head)
+  useEffect(() => {
+    if (!isHinted || errorEvent || isBlockingFlash) return;
+
+    const pathEl = pathRef.current;
+    const headEl = headRef.current;
+    if (!pathEl || !headEl) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const strokeSmall = track.strokeWidth;
+    const strokeLarge = track.strokeWidth * 2.325;
+    const scaleSmall = 1.0;
+    const scaleLarge = 1.95;
+
+    if (prefersReducedMotion) {
+      pathEl.setAttribute('stroke-width', (track.strokeWidth * 1.6).toFixed(2));
+      headEl.setAttribute(
+        'transform',
+        `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)}) scale(1.3)`
+      );
+      return () => {
+        pathEl.setAttribute('stroke-width', strokeSmall.toFixed(2));
+        headEl.setAttribute(
+          'transform',
+          `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
+        );
+      };
+    }
+
+    let rafId = 0;
+    const periodMs = 850;
+
+    const tick = (now: number) => {
+      const phase = (now % periodMs) / periodMs;
+      const pulse = 0.5 - 0.5 * Math.cos(phase * Math.PI * 2);
+      const curStroke = strokeSmall + (strokeLarge - strokeSmall) * pulse;
+      const curScale = scaleSmall + (scaleLarge - scaleSmall) * pulse;
+
+      pathEl.setAttribute('stroke-width', curStroke.toFixed(2));
+      headEl.setAttribute(
+        'transform',
+        `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)}) scale(${curScale.toFixed(3)})`
+      );
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      pathEl.setAttribute('stroke-width', strokeSmall.toFixed(2));
+      headEl.setAttribute(
+        'transform',
+        `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
+      );
+    };
+  }, [isHinted, errorEvent, isBlockingFlash, track.strokeWidth, rest]);
 
   useEffect(() => {
     if (!errorEvent) return;
@@ -244,7 +306,7 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
       );
 
       const inFlash = t < 0.78;
-      const strokeColor = inFlash ? errorColor : inkColor;
+      const strokeColor = inFlash ? errorColor : isHinted ? hintGreen : inkColor;
       pathEl.setAttribute('stroke', strokeColor);
       headEl.setAttribute('fill', strokeColor);
 
@@ -252,12 +314,13 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
         rafId = requestAnimationFrame(tick);
       } else {
         pathEl.setAttribute('d', rest.pathD);
-        pathEl.setAttribute('stroke', inkColor);
+        pathEl.setAttribute('stroke', isHinted ? hintGreen : inkColor);
+        pathEl.setAttribute('stroke-width', track.strokeWidth.toFixed(2));
         headEl.setAttribute(
           'transform',
           `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
         );
-        headEl.setAttribute('fill', inkColor);
+        headEl.setAttribute('fill', isHinted ? hintGreen : inkColor);
         grpEl.removeAttribute('transform');
       }
     };
@@ -266,15 +329,16 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
     return () => {
       cancelAnimationFrame(rafId);
       pathEl.setAttribute('d', rest.pathD);
-      pathEl.setAttribute('stroke', inkColor);
+      pathEl.setAttribute('stroke', isHinted ? hintGreen : inkColor);
+      pathEl.setAttribute('stroke-width', track.strokeWidth.toFixed(2));
       headEl.setAttribute(
         'transform',
         `translate(${rest.headX.toFixed(2)} ${rest.headY.toFixed(2)}) rotate(${rest.headAngleDeg.toFixed(2)})`
       );
-      headEl.setAttribute('fill', inkColor);
+      headEl.setAttribute('fill', isHinted ? hintGreen : inkColor);
       grpEl.removeAttribute('transform');
     };
-  }, [errorEvent, arrow.dir, track, rest, errorColor, inkColor]);
+  }, [errorEvent, arrow.dir, track, rest, errorColor, inkColor, isHinted, hintGreen]);
 
   return (
     <g
@@ -285,13 +349,11 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
       <path
         d={rest.pathD}
         fill="none"
-        stroke={isHinted ? hintColor : hoverColor}
+        stroke={hoverColor}
         strokeWidth={track.strokeWidth + Math.max(4, track.cellSize * 0.2)}
         strokeLinecap="round"
         strokeLinejoin="round"
-        className={`pointer-events-none transition-opacity duration-150 ${
-          isHinted ? 'opacity-25' : 'opacity-0 group-hover:opacity-[0.09]'
-        }`}
+        className="pointer-events-none transition-opacity duration-150 opacity-0 group-hover:opacity-[0.09]"
       />
 
       <path
@@ -302,7 +364,10 @@ const ActiveArrow = React.memo<ActiveArrowProps>(({
         strokeLinejoin="round"
       />
 
-      <path ref={headRef} d={arrowheadPath} />
+      <path
+        ref={headRef}
+        d={arrowheadPath}
+      />
 
       <path
         ref={hitRef}
@@ -515,6 +580,15 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const suppressNextClickRef = useRef(false);
   const transformRef = useRef(transform);
   transformRef.current = transform;
+  const showOriginalArtRef = useRef(showOriginalArt);
+  showOriginalArtRef.current = showOriginalArt;
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const layer2SvgRef = useRef<SVGSVGElement | null>(null);
+  const gridDotsRectRef = useRef<SVGRectElement | null>(null);
+  const artClipRectRef = useRef<SVGRectElement | null>(null);
+  const artImageRef = useRef<SVGImageElement | null>(null);
+  const revealCompleteRef = useRef<boolean>(false);
 
   const viewBox = useMemo(() => getBoardViewBox(board.cols, board.rows), [board.cols, board.rows]);
   const maxZoom = useMemo(
@@ -533,6 +607,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (showOriginalArtRef.current) return;
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -590,6 +665,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   }, [containerRef, onTransformChange, board.cols, board.rows, viewBox]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (showOriginalArtRef.current) return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -630,6 +706,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (showOriginalArtRef.current) return;
     if (!pointersRef.current.has(e.pointerId)) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -711,21 +788,10 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     }
   };
 
-  const tracksById = useMemo(() => {
-    const map = new Map<string, ArrowTrack>();
-    for (const arrow of board.arrows) {
-      map.set(arrow.id, buildArrowTrack(arrow, board.cols, board.rows));
-    }
-    return map;
-  }, [board]);
-
-  const restSlices = useMemo(() => {
-    const map = new Map<string, RestSlice>();
-    tracksById.forEach((track, id) => {
-      map.set(id, sliceArrowAtOffset(track, 0));
-    });
-    return map;
-  }, [tracksById]);
+  const { tracksById, restSlices, arrowheadPath } = useMemo(
+    () => getBoardArrowGeometry(board),
+    [board]
+  );
 
   const gridLayout = useMemo(() => {
     const topLeft = getCellCenter(0, 0, board.cols, board.rows);
@@ -741,19 +807,6 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   }, [board.cols, board.rows]);
 
   const sampleCellSize = gridLayout.cellSize;
-  const arrowheadPath = useMemo(() => getArrowheadPath(sampleCellSize), [sampleCellSize]);
-
-  const hintGuide = useMemo(() => {
-    if (hintArrowId === null || clearedIds.has(hintArrowId)) return null;
-    const arrow = board.arrows.find((a) => a.id === hintArrowId);
-    if (!arrow) return null;
-    const head = arrow.cells[arrow.cells.length - 1];
-    const start = getCellCenter(head.c, head.r, board.cols, board.rows);
-    const { dc, dr } = DIR_DELTA[arrow.dir];
-    const endX = dc === 1 ? viewBox.width - 8 : dc === -1 ? 8 : start.x;
-    const endY = dr === 1 ? viewBox.height - 8 : dr === -1 ? 8 : start.y;
-    return { x1: start.x, y1: start.y, x2: endX, y2: endY };
-  }, [hintArrowId, clearedIds, board, viewBox.width, viewBox.height]);
 
   const collisionVisual = useMemo(() => {
     if (!errorPulse) return null;
@@ -777,7 +830,6 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const hoverColor = darkMode ? '#FFFFFF' : ARROW_INK_HOVER;
   const errorColor = darkMode ? '#F87171' : ERROR_COLOR;
   const blockingColor = darkMode ? '#FBBF24' : '#B45309';
-  const hintColor = darkMode ? '#60A5FA' : '#2563EB';
   const dotColor = darkMode ? '#243145' : '#E2E8F0';
 
   const activeArrows = useMemo(
@@ -887,22 +939,176 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const shouldMountOriginalImage =
     matchingArt !== null && (showOriginalArt || activeArrows.length <= 6);
 
-  const activeViewBox = useMemo(() => {
+  const fullArtBounds = useMemo(() => {
+    if (!matchingArt) return null;
+    return computeFullArtBounds(
+      gridLayout.originX,
+      gridLayout.originY,
+      gridLayout.width,
+      gridLayout.height,
+      matchingArt.imageAspect
+    );
+  }, [matchingArt, gridLayout.originX, gridLayout.originY, gridLayout.width, gridLayout.height]);
+
+  const currentViewBoxVals = useMemo(() => {
     const { width: w, height: h } = containerSize;
     if (w <= 0 || h <= 0) {
-      return `0 0 ${viewBox.width} ${viewBox.height}`;
+      return { x: 0, y: 0, w: viewBox.width, h: viewBox.height };
     }
     const baseFitScale = Math.min(w / viewBox.width, h / viewBox.height);
     const fitW = w / baseFitScale;
     const fitH = h / baseFitScale;
     const originX = (viewBox.width - fitW) / 2;
     const originY = (viewBox.height - fitH) / 2;
-    const vx = originX + (-transform.panX / transform.scale) / baseFitScale;
-    const vy = originY + (-transform.panY / transform.scale) / baseFitScale;
-    const vw = fitW / transform.scale;
-    const vh = fitH / transform.scale;
-    return `${vx.toFixed(3)} ${vy.toFixed(3)} ${vw.toFixed(3)} ${vh.toFixed(3)}`;
+    return {
+      x: originX + (-transform.panX / transform.scale) / baseFitScale,
+      y: originY + (-transform.panY / transform.scale) / baseFitScale,
+      w: fitW / transform.scale,
+      h: fitH / transform.scale,
+    };
   }, [containerSize, viewBox.width, viewBox.height, transform.panX, transform.panY, transform.scale]);
+
+  const fullArtViewBoxVals = useMemo(() => {
+    if (!fullArtBounds) {
+      return { x: 0, y: 0, w: viewBox.width, h: viewBox.height };
+    }
+    const targetW = fullArtBounds.width + BOARD_PADDING * 2;
+    const targetH = fullArtBounds.height + BOARD_PADDING * 2;
+    const targetOriginX = fullArtBounds.x - BOARD_PADDING;
+    const targetOriginY = fullArtBounds.y - BOARD_PADDING;
+    const { width: w, height: h } = containerSize;
+    if (w <= 0 || h <= 0) {
+      return { x: targetOriginX, y: targetOriginY, w: targetW, h: targetH };
+    }
+    const fitScale = Math.min(w / targetW, h / targetH);
+    const fitW = w / fitScale;
+    const fitH = h / fitScale;
+    return {
+      x: targetOriginX + (targetW - fitW) / 2,
+      y: targetOriginY + (targetH - fitH) / 2,
+      w: fitW,
+      h: fitH,
+    };
+  }, [fullArtBounds, viewBox.width, viewBox.height, containerSize]);
+
+  const currentViewBoxValsRef = useRef(currentViewBoxVals);
+  currentViewBoxValsRef.current = currentViewBoxVals;
+  const fullArtViewBoxValsRef = useRef(fullArtViewBoxVals);
+  fullArtViewBoxValsRef.current = fullArtViewBoxVals;
+
+  const activeViewBox = useMemo(
+    () =>
+      `${currentViewBoxVals.x.toFixed(3)} ${currentViewBoxVals.y.toFixed(3)} ${currentViewBoxVals.w.toFixed(3)} ${currentViewBoxVals.h.toFixed(3)}`,
+    [currentViewBoxVals]
+  );
+
+  const fullArtViewBoxStr = useMemo(
+    () =>
+      `${fullArtViewBoxVals.x.toFixed(3)} ${fullArtViewBoxVals.y.toFixed(3)} ${fullArtViewBoxVals.w.toFixed(3)} ${fullArtViewBoxVals.h.toFixed(3)}`,
+    [fullArtViewBoxVals]
+  );
+
+  // Reveal full uncropped artwork while simultaneously zooming the viewport to fit it cleanly
+  useLayoutEffect(() => {
+    const svgEl = svgRef.current;
+    const layer2El = layer2SvgRef.current;
+    const clipRectEl = artClipRectRef.current;
+    const imgEl = artImageRef.current;
+    const dotsEl = gridDotsRectRef.current;
+
+    if (!showOriginalArt || !matchingArt || !fullArtBounds) {
+      revealCompleteRef.current = false;
+      if (clipRectEl) {
+        clipRectEl.setAttribute('x', gridLayout.originX.toFixed(3));
+        clipRectEl.setAttribute('y', gridLayout.originY.toFixed(3));
+        clipRectEl.setAttribute('width', gridLayout.width.toFixed(3));
+        clipRectEl.setAttribute('height', gridLayout.height.toFixed(3));
+      }
+      if (imgEl) {
+        imgEl.setAttribute('opacity', '0');
+      }
+      if (dotsEl) {
+        dotsEl.setAttribute('opacity', '1');
+      }
+      return;
+    }
+
+    revealCompleteRef.current = false;
+    const startVb = currentViewBoxValsRef.current;
+    const endVb = fullArtViewBoxValsRef.current;
+    const startClip = {
+      x: gridLayout.originX,
+      y: gridLayout.originY,
+      w: gridLayout.width,
+      h: gridLayout.height,
+    };
+    const endClip = {
+      x: fullArtBounds.x,
+      y: fullArtBounds.y,
+      w: fullArtBounds.width,
+      h: fullArtBounds.height,
+    };
+
+    const applyProgress = (eased: number) => {
+      const vx = startVb.x + (endVb.x - startVb.x) * eased;
+      const vy = startVb.y + (endVb.y - startVb.y) * eased;
+      const vw = startVb.w + (endVb.w - startVb.w) * eased;
+      const vh = startVb.h + (endVb.h - startVb.h) * eased;
+      const vbStr = `${vx.toFixed(3)} ${vy.toFixed(3)} ${vw.toFixed(3)} ${vh.toFixed(3)}`;
+      if (svgEl) svgEl.setAttribute('viewBox', vbStr);
+      if (layer2El) layer2El.setAttribute('viewBox', vbStr);
+
+      if (clipRectEl) {
+        const cx = startClip.x + (endClip.x - startClip.x) * eased;
+        const cy = startClip.y + (endClip.y - startClip.y) * eased;
+        const cw = startClip.w + (endClip.w - startClip.w) * eased;
+        const ch = startClip.h + (endClip.h - startClip.h) * eased;
+        clipRectEl.setAttribute('x', cx.toFixed(3));
+        clipRectEl.setAttribute('y', cy.toFixed(3));
+        clipRectEl.setAttribute('width', cw.toFixed(3));
+        clipRectEl.setAttribute('height', ch.toFixed(3));
+      }
+
+      if (imgEl) {
+        imgEl.setAttribute('opacity', eased.toFixed(3));
+      }
+      if (dotsEl) {
+        dotsEl.setAttribute('opacity', (1 - eased).toFixed(3));
+      }
+    };
+
+    applyProgress(0);
+    const duration = 900;
+    let startedAt: number | null = null;
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      if (startedAt === null) {
+        startedAt = now;
+      }
+      const t = Math.min(1, Math.max(0, (now - startedAt) / duration));
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      applyProgress(eased);
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        revealCompleteRef.current = true;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [showOriginalArt, matchingArt, fullArtBounds, gridLayout]);
+
+  // Keep viewBox fitted on container resize after reveal finishes
+  useLayoutEffect(() => {
+    if (showOriginalArt && revealCompleteRef.current && fullArtBounds) {
+      if (svgRef.current) svgRef.current.setAttribute('viewBox', fullArtViewBoxStr);
+      if (layer2SvgRef.current) layer2SvgRef.current.setAttribute('viewBox', fullArtViewBoxStr);
+    }
+  }, [showOriginalArt, fullArtBounds, fullArtViewBoxStr]);
 
   return (
     <div
@@ -918,7 +1124,8 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       {/* Layer 1: Native SVG viewBox zoom so vector paths stay sharp at any magnification */}
       <div className="absolute inset-0 overflow-hidden rounded-xl sm:rounded-2xl">
         <svg
-          viewBox={activeViewBox}
+          ref={svgRef}
+          viewBox={showOriginalArt && fullArtBounds ? fullArtViewBoxStr : activeViewBox}
           preserveAspectRatio="xMidYMid meet"
           className="h-full w-full"
           role="img"
@@ -940,8 +1147,18 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
                   fill={dotColor}
                 />
               </pattern>
+              <clipPath id="arrowway-art-clip">
+                <rect
+                  ref={artClipRectRef}
+                  x={gridLayout.originX}
+                  y={gridLayout.originY}
+                  width={gridLayout.width}
+                  height={gridLayout.height}
+                />
+              </clipPath>
             </defs>
             <rect
+              ref={gridDotsRectRef}
               x={gridLayout.originX}
               y={gridLayout.originY}
               width={gridLayout.width}
@@ -972,30 +1189,17 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
               </g>
             )}
 
-            {shouldMountOriginalImage && matchingArt && (
+            {shouldMountOriginalImage && matchingArt && fullArtBounds && (
               <image
-                href={matchingArt.imageUrl}
-                x={gridLayout.originX}
-                y={gridLayout.originY}
-                width={gridLayout.width}
-                height={gridLayout.height}
-                preserveAspectRatio="xMidYMid slice"
-                className="pointer-events-none transition-opacity duration-700 ease-out"
-                style={{ opacity: showOriginalArt ? 1 : 0 }}
-              />
-            )}
-
-            {hintGuide && (
-              <line
-                x1={hintGuide.x1}
-                y1={hintGuide.y1}
-                x2={hintGuide.x2}
-                y2={hintGuide.y2}
-                stroke={hintColor}
-                strokeWidth={Math.max(1.4, sampleCellSize * 0.05)}
-                strokeDasharray="4 4"
-                strokeLinecap="round"
-                opacity={0.65}
+                ref={artImageRef}
+                href={matchingArt.imageDataUrl ?? matchingArt.imageUrl}
+                x={fullArtBounds.x}
+                y={fullArtBounds.y}
+                width={fullArtBounds.width}
+                height={fullArtBounds.height}
+                preserveAspectRatio="none"
+                clipPath="url(#arrowway-art-clip)"
+                opacity={0}
                 className="pointer-events-none"
               />
             )}
@@ -1004,6 +1208,9 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
               const track = tracksById.get(arrow.id);
               const rest = restSlices.get(arrow.id);
               if (!track || !rest) return null;
+
+              const arrowInk = arrowColors?.[arrow.id] ?? inkColor;
+              const hintGreen = darkMode ? '#34D399' : '#059669';
 
               return (
                 <ActiveArrow
@@ -1016,11 +1223,11 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
                   isBlockingFlash={errorPulse?.blockingArrowId === arrow.id}
                   errorEvent={errorPulse?.arrowId === arrow.id ? errorPulse : null}
                   disabled={disabled}
-                  inkColor={arrowColors?.[arrow.id] ?? inkColor}
+                  inkColor={arrowInk}
                   hoverColor={hoverColor}
                   errorColor={errorColor}
                   blockingColor={blockingColor}
-                  hintColor={hintColor}
+                  hintGreen={hintGreen}
                   onClick={onArrowClick}
                 />
               );
@@ -1048,7 +1255,8 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
         }`}
       >
         <svg
-          viewBox={activeViewBox}
+          ref={layer2SvgRef}
+          viewBox={showOriginalArt && fullArtBounds ? fullArtViewBoxStr : activeViewBox}
           preserveAspectRatio="none"
           overflow="visible"
           className="h-full w-full overflow-visible"

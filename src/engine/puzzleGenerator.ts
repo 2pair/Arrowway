@@ -111,8 +111,13 @@ export function buildCellMap(arrows: ArrowEntity[]): Map<number, string> {
   return map;
 }
 
-export function getFreeArrowIds(arrows: ArrowEntity[], cols: number, rows: number): string[] {
-  const cellMap = buildCellMap(arrows);
+export function getFreeArrowIds(
+  arrows: ArrowEntity[],
+  cols: number,
+  rows: number,
+  precomputedCellMap?: Map<number, string>
+): string[] {
+  const cellMap = precomputedCellMap ?? buildCellMap(arrows);
   const free: string[] = [];
   for (const arrow of arrows) {
     if (!findRayCollision(arrow, cellMap, cols, rows)) {
@@ -122,35 +127,43 @@ export function getFreeArrowIds(arrows: ArrowEntity[], cols: number, rows: numbe
   return free;
 }
 
-/**
- * Fast O(N) solvability verifier using flat typed arrays.
- */
-function analyzeSolvability(
-  arrows: { cells: GridCoord[]; dir: Direction }[],
+function runWavePeelSolver(
+  arrows: { id?: string; cells: GridCoord[]; dir: Direction }[],
   cols: number,
-  rows: number
+  rows: number,
+  alreadyClearedIds?: ReadonlySet<string>,
+  collectOrder = false
 ): {
+  solveOrder: string[];
   solvable: boolean;
   initialFreeCount: number;
   cascadeDepth: number;
 } {
+  const remaining = alreadyClearedIds
+    ? arrows.filter((a) => !a.id || !alreadyClearedIds.has(a.id))
+    : arrows;
+  if (remaining.length === 0) {
+    return { solveOrder: [], solvable: true, initialFreeCount: 0, cascadeDepth: 0 };
+  }
+
   const owner = new Int32Array(cols * rows).fill(-1);
-  for (let i = 0; i < arrows.length; i++) {
-    for (const cell of arrows[i].cells) {
+  for (let i = 0; i < remaining.length; i++) {
+    for (const cell of remaining[i].cells) {
       owner[cell.r * cols + cell.c] = i;
     }
   }
 
-  const alive = new Uint8Array(arrows.length).fill(1);
-  let remainingCount = arrows.length;
+  const alive = new Uint8Array(remaining.length).fill(1);
+  const solveOrder: string[] = [];
+  let remainingCount = remaining.length;
   let initialFreeCount = 0;
   let cascadeDepth = 0;
 
   while (remainingCount > 0) {
     const waveFree: number[] = [];
-    for (let i = 0; i < arrows.length; i++) {
+    for (let i = 0; i < remaining.length; i++) {
       if (!alive[i]) continue;
-      const a = arrows[i];
+      const a = remaining[i];
       const head = a.cells[a.cells.length - 1];
       const { dc, dr } = DIR_DELTA[a.dir];
       let nc = head.c + dc;
@@ -173,12 +186,15 @@ function analyzeSolvability(
       initialFreeCount = waveFree.length;
     }
     if (waveFree.length === 0) {
-      return { solvable: false, initialFreeCount, cascadeDepth };
+      return { solveOrder, solvable: false, initialFreeCount, cascadeDepth };
     }
 
     for (const idx of waveFree) {
       alive[idx] = 0;
-      for (const cell of arrows[idx].cells) {
+      if (collectOrder && remaining[idx].id) {
+        solveOrder.push(remaining[idx].id);
+      }
+      for (const cell of remaining[idx].cells) {
         owner[cell.r * cols + cell.c] = -1;
       }
     }
@@ -186,7 +202,35 @@ function analyzeSolvability(
     cascadeDepth += 1;
   }
 
-  return { solvable: true, initialFreeCount, cascadeDepth };
+  return { solveOrder, solvable: true, initialFreeCount, cascadeDepth };
+}
+
+/**
+ * Computes a valid wave-by-wave solve order for all arrows not in alreadyClearedIds.
+ */
+export function computeSolveOrder(
+  arrows: ArrowEntity[],
+  cols: number,
+  rows: number,
+  alreadyClearedIds?: ReadonlySet<string>
+): string[] {
+  return runWavePeelSolver(arrows, cols, rows, alreadyClearedIds, true).solveOrder;
+}
+
+/**
+ * Fast O(N) solvability verifier using flat typed arrays.
+ */
+function analyzeSolvability(
+  arrows: { cells: GridCoord[]; dir: Direction }[],
+  cols: number,
+  rows: number
+): {
+  solvable: boolean;
+  initialFreeCount: number;
+  cascadeDepth: number;
+} {
+  const { solvable, initialFreeCount, cascadeDepth } = runWavePeelSolver(arrows, cols, rows, undefined, false);
+  return { solvable, initialFreeCount, cascadeDepth };
 }
 
 /**
@@ -554,12 +598,24 @@ function generateCandidateBoard(
     while (targetStamp.length < len) targetStamp.push(0);
   };
 
-  const createsCycle = (startArrows: number[], forbiddenTargets: number[]): boolean => {
-    if (forbiddenTargets.length === 0 || startArrows.length === 0) return false;
+  const createsCycle = (
+    startArrows: readonly number[],
+    forbiddenA: readonly number[],
+    forbiddenB?: readonly number[]
+  ): boolean => {
+    const hasForbiddenB = forbiddenB !== undefined && forbiddenB.length > 0;
+    if (startArrows.length === 0 || (forbiddenA.length === 0 && !hasForbiddenB)) {
+      return false;
+    }
     ensureStampCapacity(arrows.length + 8);
     const tStamp = ++targetCounter;
-    for (let i = 0; i < forbiddenTargets.length; i++) {
-      targetStamp[forbiddenTargets[i]] = tStamp;
+    for (let i = 0; i < forbiddenA.length; i++) {
+      targetStamp[forbiddenA[i]] = tStamp;
+    }
+    if (hasForbiddenB) {
+      for (let i = 0; i < forbiddenB.length; i++) {
+        targetStamp[forbiddenB[i]] = tStamp;
+      }
     }
 
     const vStamp = ++bfsCounter;
@@ -644,8 +700,8 @@ function generateCandidateBoard(
 
       const path: GridCoord[] = [{ c, r }];
       const pathIdxSet = new Set<number>([idx]);
+      const allWatchersArr: number[] = [...headWatchers];
       const allWatchersSet = new Set<number>(headWatchers);
-      const tempCombined: number[] = [];
 
       let curC = c;
       let curR = r;
@@ -661,13 +717,12 @@ function generateCandidateBoard(
           if (owner[nCellIdx] !== -1 || pathIdxSet.has(nCellIdx) || raySet.has(nCellIdx)) continue;
 
           const cellWatchers = getWatchersOfCell(nc, nr);
-          if (rayBlockerArr.length > 0 && (allWatchersSet.size > 0 || cellWatchers.length > 0)) {
-            tempCombined.length = 0;
-            allWatchersSet.forEach((w) => tempCombined.push(w));
-            for (let w = 0; w < cellWatchers.length; w++) {
-              if (!allWatchersSet.has(cellWatchers[w])) tempCombined.push(cellWatchers[w]);
-            }
-            if (createsCycle(rayBlockerArr, tempCombined)) continue;
+          if (
+            rayBlockerArr.length > 0 &&
+            (allWatchersArr.length > 0 || cellWatchers.length > 0) &&
+            createsCycle(rayBlockerArr, allWatchersArr, cellWatchers)
+          ) {
+            continue;
           }
 
           let emptyDeg = 0;
@@ -704,7 +759,12 @@ function generateCandidateBoard(
         if (!chosen) break;
         path.push({ c: chosen.c, r: chosen.r });
         pathIdxSet.add(chosen.r * cols + chosen.c);
-        for (const w of chosen.watchers) allWatchersSet.add(w);
+        for (const w of chosen.watchers) {
+          if (!allWatchersSet.has(w)) {
+            allWatchersSet.add(w);
+            allWatchersArr.push(w);
+          }
+        }
         curC = chosen.c;
         curR = chosen.r;
       }
@@ -810,10 +870,11 @@ function generateCandidateBoard(
             if (owner[idx1] !== -1 || owner[idx2] !== -1) continue;
             if (a.raySet.has(idx1) || a.raySet.has(idx2)) continue;
 
-            const watchers = Array.from(
-              new Set([...getWatchersOfCell(e1c, e1r), ...getWatchersOfCell(e2c, e2r)])
-            );
-            if (createsCycle([i], watchers)) continue;
+            if (
+              createsCycle([i], getWatchersOfCell(e1c, e1r), getWatchersOfCell(e2c, e2r))
+            ) {
+              continue;
+            }
 
             a.cells.splice(k + 1, 0, { c: e1c, r: e1r }, { c: e2c, r: e2r });
             owner[idx1] = i;
@@ -1013,8 +1074,19 @@ function generateCandidateBoard(
   };
 }
 
+const MAX_CACHED_BOARDS = 24;
+const generatedBoardCache = new Map<string, PuzzleBoard>();
+
 export function generatePuzzle(difficulty: DifficultyId, level = 1): PuzzleBoard {
   const safeLevel = Math.max(1, Math.floor(level));
+  const cacheKey = `${difficulty}:${safeLevel}`;
+  const cached = generatedBoardCache.get(cacheKey);
+  if (cached) {
+    generatedBoardCache.delete(cacheKey);
+    generatedBoardCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const config = DIFFICULTY_CONFIGS[difficulty];
   const maxAttempts = config.cols >= 50 ? 4 : 8;
   const rng = createSeededRng(hashSeed(`${difficulty}:level:${safeLevel}`));
@@ -1037,31 +1109,37 @@ export function generatePuzzle(difficulty: DifficultyId, level = 1): PuzzleBoard
     }
   }
 
-  if (!best) {
-    const fallbackArrows: ArrowEntity[] = [
-      { id: '2,2', cells: [{ c: 1, r: 2 }, { c: 2, r: 2 }], dir: 'right', colorIndex: 0 },
-      { id: '3,3', cells: [{ c: 3, r: 1 }, { c: 3, r: 2 }, { c: 3, r: 3 }], dir: 'down', colorIndex: 1 },
-    ];
-    return {
-      id: `${difficulty}-level-${safeLevel}`,
-      difficulty,
-      level: safeLevel,
-      cols: config.cols,
-      rows: config.rows,
-      arrows: fallbackArrows,
-      initialFreeCount: 1,
-      cascadeDepth: 2,
-    };
-  }
+  const result: PuzzleBoard = !best
+    ? {
+        id: `${difficulty}-level-${safeLevel}`,
+        difficulty,
+        level: safeLevel,
+        cols: config.cols,
+        rows: config.rows,
+        arrows: [
+          { id: '2,2', cells: [{ c: 1, r: 2 }, { c: 2, r: 2 }], dir: 'right', colorIndex: 0 },
+          { id: '3,3', cells: [{ c: 3, r: 1 }, { c: 3, r: 2 }, { c: 3, r: 3 }], dir: 'down', colorIndex: 1 },
+        ],
+        initialFreeCount: 1,
+        cascadeDepth: 2,
+      }
+    : {
+        id: `${difficulty}-level-${safeLevel}`,
+        difficulty,
+        level: safeLevel,
+        cols: config.cols,
+        rows: config.rows,
+        arrows: best.arrows,
+        initialFreeCount: best.initialFreeCount,
+        cascadeDepth: best.cascadeDepth,
+      };
 
-  return {
-    id: `${difficulty}-level-${safeLevel}`,
-    difficulty,
-    level: safeLevel,
-    cols: config.cols,
-    rows: config.rows,
-    arrows: best.arrows,
-    initialFreeCount: best.initialFreeCount,
-    cascadeDepth: best.cascadeDepth,
-  };
+  if (generatedBoardCache.size >= MAX_CACHED_BOARDS) {
+    const oldestKey = generatedBoardCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      generatedBoardCache.delete(oldestKey);
+    }
+  }
+  generatedBoardCache.set(cacheKey, result);
+  return result;
 }

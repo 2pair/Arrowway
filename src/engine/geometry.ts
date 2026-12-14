@@ -1,4 +1,4 @@
-import { ArrowEntity, Direction } from '../types/game';
+import { ArrowEntity, Direction, PuzzleBoard } from '../types/game';
 import { DIR_DELTA } from './puzzleGenerator';
 
 export const SVG_VIEWBOX_SIZE = 560;
@@ -20,6 +20,7 @@ export interface TrackSample {
   y: number;
   s: number;
   angleDeg: number;
+  coordStr: string;
 }
 
 export interface ArrowTrack {
@@ -29,6 +30,20 @@ export interface ArrowTrack {
   cellSize: number;
   strokeWidth: number;
   headTipOffset: number;
+}
+
+export interface RestSlice {
+  pathD: string;
+  headX: number;
+  headY: number;
+  headAngleDeg: number;
+}
+
+export interface BoardArrowGeometry {
+  tracksById: Map<string, ArrowTrack>;
+  restSlices: Map<string, RestSlice>;
+  arrowheadPath: string;
+  cellSize: number;
 }
 
 export const ARROW_INK_COLOR = '#111827';
@@ -73,8 +88,14 @@ export function dirToAngleDeg(dir: Direction): number {
  * extending far beyond the board so valid arrows snake all the way off the screen.
  */
 export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number): ArrowTrack {
-  const centers = arrow.cells.map((cell) => getCellCenter(cell.c, cell.r, cols, rows));
-  const cellSize = centers[0].cellSize;
+  const { width, height, cellSize } = getBoardViewBox(cols, rows);
+  const offsetX = (width - cellSize * cols) / 2;
+  const offsetY = (height - cellSize * rows) / 2;
+
+  const centers = arrow.cells.map((cell) => ({
+    x: offsetX + (cell.c + 0.5) * cellSize,
+    y: offsetY + (cell.r + 0.5) * cellSize,
+  }));
   const { dc, dr } = DIR_DELTA[arrow.dir];
 
   const headCenter = centers[centers.length - 1];
@@ -91,11 +112,8 @@ export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number):
     y: basePoint.y + dr * exitDist,
   };
 
-  // Deduplicate waypoints if basePoint happens to coincide, otherwise append cleanly
-  const waypoints: { x: number; y: number }[] = centers.map((p) => ({ x: p.x, y: p.y }));
-  waypoints.push(basePoint);
-
   // Convert body waypoints into rounded-corner polyline points
+  const waypoints = [...centers, basePoint];
   const bodyPoints: { x: number; y: number }[] = [waypoints[0]];
   const cornerRadius = cellSize * 0.28;
   const curveSteps = 6;
@@ -107,7 +125,6 @@ export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number):
 
     const d1 = dist(prev.x, prev.y, curr.x, curr.y);
     const d2 = dist(curr.x, curr.y, next.x, next.y);
-
     if (d1 < 0.001 || d2 < 0.001) continue;
 
     const u1x = (curr.x - prev.x) / d1;
@@ -115,79 +132,75 @@ export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number):
     const u2x = (next.x - curr.x) / d2;
     const u2y = (next.y - curr.y) / d2;
 
-    // Check if collinear (straight segment)
-    const dot = u1x * u2x + u1y * u2y;
-    if (dot > 0.995) {
-      continue;
-    }
+    if (u1x * u2x + u1y * u2y > 0.995) continue;
 
     const r = Math.min(cornerRadius, d1 * 0.45, d2 * 0.45);
-    const pStart = { x: curr.x - u1x * r, y: curr.y - u1y * r };
-    const pEnd = { x: curr.x + u2x * r, y: curr.y + u2y * r };
+    const pStartX = curr.x - u1x * r;
+    const pStartY = curr.y - u1y * r;
+    const pEndX = curr.x + u2x * r;
+    const pEndY = curr.y + u2y * r;
 
     for (let step = 0; step <= curveSteps; step++) {
       const t = step / curveSteps;
       const omt = 1 - t;
       bodyPoints.push({
-        x: omt * omt * pStart.x + 2 * omt * t * curr.x + t * t * pEnd.x,
-        y: omt * omt * pStart.y + 2 * omt * t * curr.y + t * t * pEnd.y,
+        x: omt * omt * pStartX + 2 * omt * t * curr.x + t * t * pEndX,
+        y: omt * omt * pStartY + 2 * omt * t * curr.y + t * t * pEndY,
       });
     }
   }
 
   bodyPoints.push(basePoint);
 
-  // Build cumulative arc length for the body first to capture exact bodyLength
-  const samples: TrackSample[] = [];
+  // Build deduplicated cumulative arc-length samples with pre-formatted coordinates
+  const dedupedPoints: { x: number; y: number; s: number }[] = [];
   let s = 0;
-
   for (let i = 0; i < bodyPoints.length; i++) {
     const p = bodyPoints[i];
-    if (i > 0) {
-      const prev = bodyPoints[i - 1];
+    if (dedupedPoints.length > 0) {
+      const prev = dedupedPoints[dedupedPoints.length - 1];
       const seg = dist(prev.x, prev.y, p.x, p.y);
       if (seg < 0.001) continue;
       s += seg;
     }
-    const nextP = bodyPoints[i + 1] ?? exitPoint;
-    const prevP = i > 0 ? bodyPoints[i - 1] : p;
-    const ang = i < bodyPoints.length - 1
-      ? angleDeg(p.x, p.y, nextP.x, nextP.y)
-      : dirToAngleDeg(arrow.dir);
-
-    if (samples.length === 0) {
-      samples.push({ x: p.x, y: p.y, s: 0, angleDeg: angleDeg(p.x, p.y, nextP.x, nextP.y) });
-    } else {
-      samples.push({ x: p.x, y: p.y, s, angleDeg: i > 0 && i === bodyPoints.length - 1 ? dirToAngleDeg(arrow.dir) : angleDeg(prevP.x, prevP.y, p.x, p.y) });
-      // Update previous sample's forward angle cleanly
-      samples[samples.length - 1].angleDeg = ang;
-    }
+    dedupedPoints.push({ x: p.x, y: p.y, s });
   }
 
-  const bodyLength = s;
+  const exitAngle = dirToAngleDeg(arrow.dir);
+  const samples: TrackSample[] = dedupedPoints.map((p, idx) => {
+    const nextP = dedupedPoints[idx + 1];
+    return {
+      x: p.x,
+      y: p.y,
+      s: p.s,
+      angleDeg: nextP ? angleDeg(p.x, p.y, nextP.x, nextP.y) : exitAngle,
+      coordStr: `${p.x.toFixed(2)} ${p.y.toFixed(2)}`,
+    };
+  });
 
-  // Append exit ray sample
+  const bodyLength = s;
   samples.push({
     x: exitPoint.x,
     y: exitPoint.y,
     s: bodyLength + exitDist,
-    angleDeg: dirToAngleDeg(arrow.dir),
+    angleDeg: exitAngle,
+    coordStr: `${exitPoint.x.toFixed(2)} ${exitPoint.y.toFixed(2)}`,
   });
-
-  const strokeWidth = Math.max(0.95, Math.min(2.8, cellSize * 0.095));
-  const headTipOffset = cellSize * 0.19;
 
   return {
     samples,
     bodyLength,
     totalLength: bodyLength + exitDist,
     cellSize,
-    strokeWidth,
-    headTipOffset,
+    strokeWidth: Math.max(0.95, Math.min(2.8, cellSize * 0.095)),
+    headTipOffset: cellSize * 0.19,
   };
 }
 
-function sampleAt(samples: TrackSample[], targetS: number): { x: number; y: number; angleDeg: number } {
+function sampleAt(
+  samples: TrackSample[],
+  targetS: number
+): { x: number; y: number; angleDeg: number; segIdx: number } {
   if (targetS <= 0) {
     const first = samples[0];
     const second = samples[1] ?? first;
@@ -198,38 +211,40 @@ function sampleAt(samples: TrackSample[], targetS: number): { x: number; y: numb
       x: first.x + ux * targetS,
       y: first.y + uy * targetS,
       angleDeg: first.angleDeg,
+      segIdx: 0,
     };
   }
 
-  const last = samples[samples.length - 1];
+  const lastIdx = samples.length - 1;
+  const last = samples[lastIdx];
   if (targetS >= last.s) {
-    return { x: last.x, y: last.y, angleDeg: last.angleDeg };
+    return { x: last.x, y: last.y, angleDeg: last.angleDeg, segIdx: lastIdx };
   }
 
-  // Binary search for segment containing targetS
   let lo = 0;
-  let hi = samples.length - 2;
+  let hi = lastIdx - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (samples[mid].s <= targetS && targetS <= samples[mid + 1].s) {
-      const a = samples[mid];
-      const b = samples[mid + 1];
+    const a = samples[mid];
+    const b = samples[mid + 1];
+    if (a.s <= targetS && targetS <= b.s) {
       const span = Math.max(0.0001, b.s - a.s);
       const t = (targetS - a.s) / span;
       return {
         x: a.x + (b.x - a.x) * t,
         y: a.y + (b.y - a.y) * t,
         angleDeg: angleDeg(a.x, a.y, b.x, b.y),
+        segIdx: mid,
       };
     }
-    if (samples[mid].s < targetS) {
+    if (a.s < targetS) {
       lo = mid + 1;
     } else {
       hi = mid - 1;
     }
   }
 
-  return { x: last.x, y: last.y, angleDeg: last.angleDeg };
+  return { x: last.x, y: last.y, angleDeg: last.angleDeg, segIdx: lastIdx };
 }
 
 /**
@@ -239,7 +254,7 @@ function sampleAt(samples: TrackSample[], targetS: number): { x: number; y: numb
 export function sliceArrowAtOffset(
   track: ArrowTrack,
   offset: number
-): { pathD: string; headX: number; headY: number; headAngleDeg: number } {
+): RestSlice {
   const sStart = offset;
   const sEnd = offset + track.bodyLength;
   const { samples } = track;
@@ -248,11 +263,13 @@ export function sliceArrowAtOffset(
   const endPt = sampleAt(samples, sEnd);
 
   const parts: string[] = [`M ${startPt.x.toFixed(2)} ${startPt.y.toFixed(2)}`];
+  const fromIdx = Math.max(0, startPt.segIdx + 1);
+  const toIdx = Math.min(samples.length - 1, endPt.segIdx);
 
-  for (let i = 0; i < samples.length; i++) {
+  for (let i = fromIdx; i <= toIdx; i++) {
     const smp = samples[i];
     if (smp.s > sStart + 0.05 && smp.s < sEnd - 0.05) {
-      parts.push(`L ${smp.x.toFixed(2)} ${smp.y.toFixed(2)}`);
+      parts.push(`L ${smp.coordStr}`);
     }
   }
 
@@ -276,4 +293,35 @@ export function getArrowheadPath(cellSize: number): string {
   const wing = cellSize * 0.135;
   const notch = -cellSize * 0.012;
   return `M ${tip.toFixed(2)} 0 L ${back.toFixed(2)} ${(-wing).toFixed(2)} L ${notch.toFixed(2)} 0 L ${back.toFixed(2)} ${wing.toFixed(2)} Z`;
+}
+
+const boardGeometryCache = new WeakMap<PuzzleBoard, BoardArrowGeometry>();
+
+/**
+ * Computes and caches per-board arrow tracks, rest slices, and arrowhead geometry
+ * so MainMenu and ArrowBoard reuse precomputed vector paths without rebuilding.
+ */
+export function getBoardArrowGeometry(board: PuzzleBoard): BoardArrowGeometry {
+  const cached = boardGeometryCache.get(board);
+  if (cached) return cached;
+
+  const { cellSize } = getBoardViewBox(board.cols, board.rows);
+  const arrowheadPath = getArrowheadPath(cellSize);
+  const tracksById = new Map<string, ArrowTrack>();
+  const restSlices = new Map<string, RestSlice>();
+
+  for (const arrow of board.arrows) {
+    const track = buildArrowTrack(arrow, board.cols, board.rows);
+    tracksById.set(arrow.id, track);
+    restSlices.set(arrow.id, sliceArrowAtOffset(track, 0));
+  }
+
+  const computed: BoardArrowGeometry = {
+    tracksById,
+    restSlices,
+    arrowheadPath,
+    cellSize,
+  };
+  boardGeometryCache.set(board, computed);
+  return computed;
 }

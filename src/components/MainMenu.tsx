@@ -2,11 +2,10 @@ import React, { useMemo } from 'react';
 import { ChevronLeft, ChevronRight, Layers, Palette, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   ARROW_INK_COLOR,
-  buildArrowTrack,
-  getArrowheadPath,
+  getBoardArrowGeometry,
   getBoardViewBox,
   getCellCenter,
-  sliceArrowAtOffset,
+  RestSlice,
 } from '../engine/geometry';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { ActivePuzzleSave, DifficultyId, DifficultyStats, PuzzleBoard } from '../types/game';
@@ -68,12 +67,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   }, [hasInProgressSave, activeSave]);
 
   const viewBox = useMemo(() => getBoardViewBox(board.cols, board.rows), [board.cols, board.rows]);
+  const boardGeom = useMemo(() => getBoardArrowGeometry(board), [board]);
 
   const previewPaths = useMemo(() => {
-    const cellSize = getCellCenter(0, 0, board.cols, board.rows).cellSize;
-    const headPath = getArrowheadPath(cellSize);
-    const missingItems: { id: string; strokeWidth: number; slice: ReturnType<typeof sliceArrowAtOffset> }[] = [];
-    const activeItems: { id: string; strokeWidth: number; slice: ReturnType<typeof sliceArrowAtOffset>; color?: string }[] = [];
+    const { tracksById, restSlices, arrowheadPath, cellSize } = boardGeom;
+    const missingItems: { id: string; strokeWidth: number; slice: RestSlice }[] = [];
+    const activeItems: { id: string; strokeWidth: number; slice: RestSlice; color?: string }[] = [];
     const revealedPixels: { key: string; x: number; y: number; fill: string }[] = [];
     const activeArt = artMode && artData && artData.cols === board.cols && artData.rows === board.rows ? artData : null;
     const arrowPalette = activeArt
@@ -87,8 +86,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     const originY = topLeft.y - cellSize * 0.5;
 
     for (const arrow of board.arrows) {
-      const track = buildArrowTrack(arrow, board.cols, board.rows);
-      const slice = sliceArrowAtOffset(track, 0);
+      const track = tracksById.get(arrow.id);
+      const slice = restSlices.get(arrow.id);
+      if (!track || !slice) continue;
       const item = { id: arrow.id, strokeWidth: track.strokeWidth, slice };
       if (clearedSet.has(arrow.id)) {
         if (activeArt) {
@@ -111,8 +111,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       }
     }
 
-    return { headPath, missingItems, activeItems, revealedPixels, cellSize };
-  }, [board, clearedSet, artMode, artData, darkMode]);
+    return { headPath: arrowheadPath, missingItems, activeItems, revealedPixels, cellSize };
+  }, [board, boardGeom, clearedSet, artMode, artData, darkMode]);
 
   const remainingCount = board.arrows.length - clearedSet.size;
   const missingStroke = darkMode ? '#334155' : '#D1D5DB';

@@ -45,6 +45,8 @@ export interface DifficultyStats {
   perfectCount: number;
 }
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
 export interface ActivePuzzleSave {
   difficulty: DifficultyId;
   level: number;
@@ -61,9 +63,13 @@ export interface SavedPreferences {
   hideTimer: boolean;
   hideErrors: boolean;
   soundEnabled: boolean;
-  darkMode: boolean;
+  themeMode: ThemeMode;
+  darkMode?: boolean;
   artMode: boolean;
   streak: number;
   statsByDifficulty: Record<DifficultyId, DifficultyStats>;
-  activeSave: ActivePuzzleSave | null;
+  currentLevelByDifficulty: Record<DifficultyId, number>;
+  savesByPuzzle: Record<string, ActivePuzzleSave>;
+  activeSave?: ActivePuzzleSave | null;
+  savesByDifficulty?: Record<DifficultyId, ActivePuzzleSave | null>;
 }

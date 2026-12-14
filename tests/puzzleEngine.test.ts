@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCellMap,
+  computeSolveOrder,
   DIFFICULTY_CONFIGS,
   DIFFICULTY_ORDER,
   findRayCollision,
@@ -9,16 +10,35 @@ import {
 } from '../src/engine/puzzleGenerator';
 import {
   buildArrowTrack,
+  getBoardArrowGeometry,
   getBoardViewBox,
   getCellCenter,
   sliceArrowAtOffset,
 } from '../src/engine/geometry';
 import {
+  ART_PROVIDERS,
+  ArtworkPuzzleData,
   buildArtworkColorsFromPixels,
+  buildClevelandImageUrl,
+  CachedArtEntry,
+  CLEVELAND_ACCESSIONS,
   computeCenterCropRect,
+  computeFullArtBounds,
   computeMosaicPixelDelayMs,
-  deriveArtSeedIds,
+  deriveSeedUint32,
+  getCachedPuzzleArtwork,
+  hasCachedPuzzleArtwork,
+  hydratePersistedArtCache,
+  invertColor,
+  isSafeArtworkUrl,
+  listUncachedDifficultyLevels,
   PIXEL_FADE_DURATION_MS,
+  pruneArtCacheEntries,
+  resetArtCacheStateForTest,
+  saveCachedEntryForTest,
+  selectProviderFromSeed,
+  shiftColorForDarkCanvas,
+  shiftColorForLightCanvas,
 } from '../src/utils/artMode';
 
 test('all difficulty boards generate valid, contiguous, deterministic, 100%-solvable mazes', () => {
@@ -76,6 +96,30 @@ test('all difficulty boards generate valid, contiguous, deterministic, 100%-solv
   }
 });
 
+test('computeSolveOrder returns a complete collision-free solve order for full and partial boards', () => {
+  const board = generatePuzzle('twisted', 3);
+  const fullOrder = computeSolveOrder(board.arrows, board.cols, board.rows);
+  assert.equal(fullOrder.length, board.arrows.length);
+  assert.equal(new Set(fullOrder).size, board.arrows.length);
+
+  // Simulate partial progress (first 10 arrows already cleared) and verify remainder solves cleanly
+  const preCleared = new Set(fullOrder.slice(0, 10));
+  const remOrder = computeSolveOrder(board.arrows, board.cols, board.rows, preCleared);
+  assert.equal(remOrder.length, board.arrows.length - 10);
+
+  let active = board.arrows.filter((a) => !preCleared.has(a.id));
+  const byId = new Map(active.map((a) => [a.id, a]));
+  for (const id of remOrder) {
+    const arrow = byId.get(id);
+    assert.ok(arrow, `arrow ${id} should still be active`);
+    const cellMap = buildCellMap(active);
+    assert.equal(findRayCollision(arrow, cellMap, board.cols, board.rows), null, `arrow ${id} must be free when solved`);
+    active = active.filter((a) => a.id !== id);
+    byId.delete(id);
+  }
+  assert.equal(active.length, 0);
+});
+
 test('geometry keeps cells square on rectangular boards and builds valid arrow tracks', () => {
   const board = generatePuzzle('classic', 2);
   const viewBox = getBoardViewBox(board.cols, board.rows);
@@ -90,20 +134,66 @@ test('geometry keeps cells square on rectangular boards and builds valid arrow t
   assert.ok(track.bodyLength > 0);
   const slice = sliceArrowAtOffset(track, 0);
   assert.ok(slice.pathD.startsWith('M '));
+
+  // Animated forward & recoil slices should stay valid and advance head position along exit ray
+  const midOffset = Math.min(track.bodyLength * 0.5, 40);
+  const forwardSlice = sliceArrowAtOffset(track, midOffset);
+  assert.ok(forwardSlice.pathD.startsWith('M '));
+  assert.notEqual(forwardSlice.pathD, slice.pathD);
+
+  const farSlice = sliceArrowAtOffset(track, track.bodyLength + 50);
+  assert.ok(farSlice.pathD.startsWith('M '));
+  const farDist = Math.hypot(farSlice.headX - slice.headX, farSlice.headY - slice.headY);
+  assert.ok(Math.abs(farDist - (track.bodyLength + 50)) < 0.25);
+
+  const recoilSlice = sliceArrowAtOffset(track, -3.5);
+  assert.ok(recoilSlice.pathD.startsWith('M '));
+
+  // Board cache and WeakMap geometry cache should reuse object identities
+  const cachedBoard = generatePuzzle('classic', 2);
+  assert.equal(cachedBoard, board, 'generatePuzzle should return cached PuzzleBoard instance');
+
+  const geomA = getBoardArrowGeometry(board);
+  const geomB = getBoardArrowGeometry(cachedBoard);
+  assert.equal(geomA, geomB, 'getBoardArrowGeometry should cache per PuzzleBoard instance');
+  assert.equal(geomA.tracksById.size, board.arrows.length);
+  assert.equal(geomA.restSlices.size, board.arrows.length);
+  const firstArrowId = board.arrows[0].id;
+  assert.equal(geomA.restSlices.get(firstArrowId)?.pathD, slice.pathD);
 });
 
-test('artMode derives deterministic bounded seed IDs, center crops to grid aspect, and assigns cell/arrow colors', () => {
-  const totalArtworks = 133418;
-  const idsA = deriveArtSeedIds('classic:level:3', totalArtworks, 12);
-  const idsB = deriveArtSeedIds('classic:level:3', totalArtworks, 12);
-  const idsOther = deriveArtSeedIds('classic:level:4', totalArtworks, 12);
+test('artMode derives 32-bit seeded provider/index pairs without mod-3 aliasing and crops/colors accurately', () => {
+  const seenProviders = new Set<string>();
+  const seenMod3RemaindersForArtic = new Set<number>();
 
-  assert.deepEqual(idsA, idsB);
-  assert.notDeepEqual(idsA, idsOther);
-  assert.equal(idsA.length, 12);
-  for (const id of idsA) {
-    assert.ok(id >= 1 && id <= totalArtworks, `ID ${id} must be within [1, ${totalArtworks}]`);
+  for (let lvl = 1; lvl <= 60; lvl++) {
+    const seedKey = `classic:level:${lvl}`;
+    const s = deriveSeedUint32(seedKey);
+    assert.ok(Number.isInteger(s) && s >= 0 && s <= 0xffffffff, 'seed must be unsigned 32-bit int');
+
+    const pickA = selectProviderFromSeed(seedKey);
+    const pickB = selectProviderFromSeed(seedKey);
+    assert.deepEqual(pickA, pickB);
+    assert.equal(pickA.provider, ART_PROVIDERS[pickA.providerSeed % 3]);
+    seenProviders.add(pickA.provider);
+
+    if (pickA.provider === 'artic') {
+      seenMod3RemaindersForArtic.add((pickA.imageSeed % 120) % 3);
+    }
   }
+
+  assert.equal(seenProviders.size, 3, 'all 3 museum providers should be selected across levels');
+  assert.equal(
+    seenMod3RemaindersForArtic.size,
+    3,
+    'imageSeed % 120 should reach all mod-3 residues even though 120 is divisible by 3'
+  );
+
+  assert.equal(isSafeArtworkUrl('https://www.artic.edu/artworks/123'), true);
+  assert.equal(isSafeArtworkUrl('https://www.clevelandart.org/art/1958.31'), true);
+  assert.equal(isSafeArtworkUrl('https://www.metmuseum.org/art/collection/search/436535'), true);
+  assert.equal(isSafeArtworkUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeArtworkUrl('https://evil.example.com/art'), false);
 
   // Wide landscape image cropped to tall 14x24 portrait grid
   const wideCrop = computeCenterCropRect(1600, 900, 14, 24);
@@ -150,4 +240,339 @@ test('artMode derives deterministic bounded seed IDs, center crops to grid aspec
   assert.ok(step01 > 0 && step01 < PIXEL_FADE_DURATION_MS, 'adjacent pixels should overlap while fading');
   assert.ok(computeMosaicPixelDelayMs(4, 5) > computeMosaicPixelDelayMs(3, 5));
   assert.ok(computeMosaicPixelDelayMs(24, 25) <= 520);
+});
+
+test('invertColor cleanly inverts hex and rgb strings for art mode hint animations', () => {
+  assert.equal(invertColor('#000000'), 'rgb(255, 255, 255)');
+  assert.equal(invertColor('#ffffff'), 'rgb(0, 0, 0)');
+  assert.equal(invertColor('#ff0000'), 'rgb(0, 255, 255)');
+  assert.equal(invertColor('rgb(255, 0, 100)'), 'rgb(0, 255, 155)');
+  assert.equal(invertColor('rgb(10, 20, 30)'), 'rgb(245, 235, 225)');
+});
+
+test('mosaic arrow colors shift luminance to offset surrounding background', () => {
+  // Light canvas: colors shifted darker to stand out against white background
+  const darkShiftFromWhite = shiftColorForLightCanvas(240, 240, 240);
+  const darkMatch = darkShiftFromWhite.match(/\d+/g)?.map(Number) ?? [];
+  const lightShiftLum = 0.2126 * darkMatch[0] + 0.7152 * darkMatch[1] + 0.0722 * darkMatch[2];
+  assert.ok(lightShiftLum < 200, 'light canvas color must be darker than white background');
+
+  // Dark canvas: colors shifted brighter to stand out against dark background
+  const brightShiftFromDark = shiftColorForDarkCanvas(20, 20, 20);
+  const brightMatch = brightShiftFromDark.match(/\d+/g)?.map(Number) ?? [];
+  const darkShiftLum = 0.2126 * brightMatch[0] + 0.7152 * brightMatch[1] + 0.0722 * brightMatch[2];
+  assert.ok(darkShiftLum > 25, 'dark canvas color must be brighter than black background');
+});
+
+test('buildArtworkColorsFromPixels preserves salient focal colors on boundary-crossing arrows', () => {
+  const cols = 4;
+  const rows = 4;
+  const rgba = new Uint8ClampedArray(cols * rows * 4);
+  // Neutral beige/gray background across the whole image
+  for (let i = 0; i < cols * rows; i++) {
+    rgba[i * 4] = 150;
+    rgba[i * 4 + 1] = 148;
+    rgba[i * 4 + 2] = 145;
+    rgba[i * 4 + 3] = 255;
+  }
+  // Place a vivid crimson focal accent on the first 2 cells of a 4-cell arrow
+  for (const idx of [0, 1]) {
+    rgba[idx * 4] = 215;
+    rgba[idx * 4 + 1] = 25;
+    rgba[idx * 4 + 2] = 35;
+  }
+
+  const arrow = {
+    id: '3,0',
+    dir: 'right' as const,
+    colorIndex: 0,
+    cells: [
+      { c: 0, r: 0 },
+      { c: 1, r: 0 },
+      { c: 2, r: 0 },
+      { c: 3, r: 0 },
+    ],
+  };
+
+  const { arrowColorsLight, arrowColorsDark } = buildArtworkColorsFromPixels(
+    rgba,
+    [arrow],
+    cols,
+    rows
+  );
+
+  const lightRgb = arrowColorsLight['3,0'].match(/\d+/g)?.map(Number) ?? [0, 0, 0];
+  const darkRgb = arrowColorsDark['3,0'].match(/\d+/g)?.map(Number) ?? [0, 0, 0];
+  assert.ok(lightRgb[0] - lightRgb[1] > 80, 'light mode arrow preserves red focal accent over neutral background');
+  assert.ok(darkRgb[0] - darkRgb[1] > 80, 'dark mode arrow preserves red focal accent over neutral background');
+});
+
+test('computeFullArtBounds centers full uncropped artwork around center-cropped mosaic grid', () => {
+  // Rectangular grid: origin (18, 18), size 200 x 300 (aspect 2:3)
+  // Landscape image (aspect 16:9) extends horizontally while matching grid height
+  const landscape = computeFullArtBounds(18, 18, 200, 300, 16 / 9);
+  assert.equal(landscape.y, 18);
+  assert.equal(landscape.height, 300);
+  assert.ok(Math.abs(landscape.width - 300 * (16 / 9)) < 1e-6);
+  assert.ok(Math.abs((landscape.x + landscape.width / 2) - (18 + 100)) < 1e-6);
+
+  // Ultra-tall portrait image (aspect 1:3) extends vertically while matching grid width
+  const portrait = computeFullArtBounds(18, 18, 200, 300, 1 / 3);
+  assert.equal(portrait.x, 18);
+  assert.equal(portrait.width, 200);
+  assert.ok(Math.abs(portrait.height - 600) < 1e-6);
+  assert.ok(Math.abs((portrait.y + portrait.height / 2) - (18 + 150)) < 1e-6);
+});
+
+test('pruneArtCacheEntries caps cached images while prioritizing in-progress boards', () => {
+  const dummyArt = (id: number): ArtworkPuzzleData => ({
+    id,
+    title: `Art ${id}`,
+    artistDisplay: 'Artist',
+    dateDisplay: '2020',
+    artworkUrl: `https://example.com/${id}`,
+    imageUrl: `https://example.com/${id}.jpg`,
+    imageAspect: 1,
+    cols: 14,
+    rows: 24,
+    cellColors: [],
+    arrowColorsLight: {},
+    arrowColorsDark: {},
+  });
+
+  const entries: CachedArtEntry[] = [
+    { cacheKey: 'k1', puzzleKey: 'classic:1', lastAccessedAt: 100, data: dummyArt(1) },
+    { cacheKey: 'k2', puzzleKey: 'classic:2', lastAccessedAt: 500, data: dummyArt(2) },
+    { cacheKey: 'k3', puzzleKey: 'twisted:1', lastAccessedAt: 200, data: dummyArt(3) },
+    { cacheKey: 'k4', puzzleKey: 'classic:3', lastAccessedAt: 600, data: dummyArt(4) },
+  ];
+
+  // classic:1 and twisted:1 are in-progress (older timestamps, must still be kept over newer completed/prefetched)
+  const inProgress = new Set(['classic:1', 'twisted:1']);
+  const pruned = pruneArtCacheEntries(entries, inProgress, 3);
+
+  assert.equal(pruned.length, 3);
+  const keptKeys = pruned.map((e) => e.puzzleKey);
+  assert.ok(keptKeys.includes('classic:1'), 'older in-progress board kept');
+  assert.ok(keptKeys.includes('twisted:1'), 'in-progress board kept');
+  assert.ok(keptKeys.includes('classic:3'), 'most recent non-in-progress board kept');
+  assert.ok(!keptKeys.includes('classic:2'), 'older non-in-progress board evicted');
+});
+
+test('listUncachedDifficultyLevels and hasCachedPuzzleArtwork sweep cache cheaply without API calls', () => {
+  const originalLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const dummyEntry = (difficulty: string, level: number): CachedArtEntry => ({
+    cacheKey: `${difficulty}-L${level}-v2:14x24`,
+    puzzleKey: `${difficulty}:${level}`,
+    lastAccessedAt: Date.now(),
+    data: {
+      id: level,
+      title: `Art ${difficulty} ${level}`,
+      artistDisplay: 'Artist',
+      dateDisplay: '2020',
+      artworkUrl: 'https://www.artic.edu/artworks/1',
+      imageUrl: 'https://www.artic.edu/iiif/2/id/full/843,/0/default.jpg',
+      imageAspect: 1,
+      cols: 14,
+      rows: 24,
+      cellColors: [],
+      arrowColorsLight: {},
+      arrowColorsDark: {},
+    },
+  });
+
+  const store = new Map<string, string>();
+  store.set(
+    'arrowway_art_cache_v1',
+    JSON.stringify([dummyEntry('classic', 3), dummyEntry('twisted', 2)])
+  );
+
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  try {
+    resetArtCacheStateForTest();
+    assert.equal(hasCachedPuzzleArtwork('classic', 3), true);
+    assert.equal(hasCachedPuzzleArtwork('twisted', 2), true);
+    assert.equal(hasCachedPuzzleArtwork('intricate', 1), false);
+
+    const missing = listUncachedDifficultyLevels({
+      classic: 3,
+      twisted: 2,
+      intricate: 1,
+      master: 4,
+      apex: 1,
+    });
+
+    assert.deepEqual(missing, [
+      { difficulty: 'intricate', level: 1 },
+      { difficulty: 'master', level: 4 },
+      { difficulty: 'apex', level: 1 },
+    ]);
+  } finally {
+    resetArtCacheStateForTest();
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = originalLocalStorage;
+    }
+  }
+});
+
+test('art cache persists durably in IndexedDB across full memory resets and cleans bloated legacy storage', async () => {
+  const originalLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const originalIndexedDB = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+
+  const lsMap = new Map<string, string>();
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() {
+      return lsMap.size;
+    },
+    clear: () => lsMap.clear(),
+    getItem: (k: string) => lsMap.get(k) ?? null,
+    key: (i: number) => Array.from(lsMap.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      lsMap.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      lsMap.set(k, v);
+    },
+  };
+
+  // Minimal in-memory mock of IndexedDB IDBFactory to verify IDB reads/writes/deletes across reload
+  const idbRows = new Map<string, CachedArtEntry>();
+  const makeRequest = <T>(exec: () => T) => {
+    const req: { result?: T; onsuccess?: () => void; onerror?: () => void } = {};
+    queueMicrotask(() => {
+      req.result = exec();
+      req.onsuccess?.();
+    });
+    return req;
+  };
+  const fakeDb = {
+    objectStoreNames: { contains: () => true },
+    createObjectStore: () => ({}),
+    close: () => {},
+    transaction: (_storeName: string, _mode: string) => {
+      const tx: {
+        oncomplete?: () => void;
+        onerror?: () => void;
+        onabort?: () => void;
+        objectStore: () => unknown;
+      } = {
+        objectStore: () => ({
+          getAll: () => makeRequest(() => Array.from(idbRows.values())),
+          getAllKeys: () => makeRequest(() => Array.from(idbRows.keys())),
+          put: (val: CachedArtEntry) => {
+            idbRows.set(val.cacheKey, val);
+          },
+          delete: (k: string) => {
+            idbRows.delete(k);
+          },
+        }),
+      };
+      queueMicrotask(() => {
+        // Defer one extra tick after getAllKeys microtask completes puts/deletes
+        queueMicrotask(() => tx.oncomplete?.());
+      });
+      return tx;
+    },
+  };
+  (globalThis as { indexedDB?: IDBFactory }).indexedDB = {
+    open: () => {
+      const openReq: {
+        result?: unknown;
+        onupgradeneeded?: () => void;
+        onsuccess?: () => void;
+        onerror?: () => void;
+        onblocked?: () => void;
+      } = {};
+      queueMicrotask(() => {
+        openReq.result = fakeDb;
+        openReq.onsuccess?.();
+      });
+      return openReq as unknown as IDBOpenDBRequest;
+    },
+  } as unknown as IDBFactory;
+
+  try {
+    resetArtCacheStateForTest();
+    const board = generatePuzzle('classic', 1);
+    const cacheKey = `${board.id}:${board.cols}x${board.rows}`;
+    await saveCachedEntryForTest({
+      cacheKey,
+      puzzleKey: 'classic:1',
+      lastAccessedAt: 1000,
+      data: {
+        id: 42,
+        provider: 'cleveland',
+        imageId: '42',
+        title: 'Durable Painting',
+        artistDisplay: 'Artist',
+        dateDisplay: '1890',
+        artworkUrl: 'https://www.clevelandart.org/art/42',
+        imageUrl: 'https://openaccess-cdn.clevelandart.org/42_web.jpg',
+        imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+        imageAspect: 1.5,
+        cols: board.cols,
+        rows: board.rows,
+        cellColors: ['rgb(10, 20, 30)'],
+        arrowColorsLight: {},
+        arrowColorsDark: {},
+      },
+    });
+
+    assert.ok(idbRows.has(cacheKey), 'entry written to durable IndexedDB store');
+    assert.ok(lsMap.has('arrowway_art_index_v1'), 'lightweight index written to localStorage');
+    assert.equal(lsMap.has('arrowway_art_cache_v1'), false, 'bloated localStorage art payload not duplicated');
+
+    // Simulate full browser reload (all JS memory wiped)
+    resetArtCacheStateForTest();
+    await hydratePersistedArtCache();
+
+    const restored = getCachedPuzzleArtwork(board);
+    assert.ok(restored, 'entry restored from IndexedDB after memory wipe');
+    assert.equal(restored?.title, 'Durable Painting');
+    assert.equal(restored?.imageDataUrl, 'data:image/jpeg;base64,/9j/4AAQ');
+    assert.equal(hasCachedPuzzleArtwork('classic', 1), true);
+  } finally {
+    resetArtCacheStateForTest();
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = originalLocalStorage;
+    }
+    if (originalIndexedDB === undefined) {
+      delete (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+    } else {
+      (globalThis as { indexedDB?: IDBFactory }).indexedDB = originalIndexedDB;
+    }
+  }
+});
+
+test('bundled Cleveland accession numbers array builds valid openaccess CDN URLs', () => {
+  assert.ok(CLEVELAND_ACCESSIONS.length >= 400, 'expected bundled on-view Cleveland accession list');
+  for (const acc of CLEVELAND_ACCESSIONS) {
+    assert.match(acc, /^[A-Za-z0-9._-]+$/);
+  }
+  assert.equal(
+    buildClevelandImageUrl('1960.81'),
+    'https://openaccess-cdn.clevelandart.org/1960.81/1960.81_web.jpg'
+  );
+  assert.equal(
+    buildClevelandImageUrl('1998.78.14'),
+    'https://openaccess-cdn.clevelandart.org/1998.78.14/1998.78.14_web.jpg'
+  );
 });
