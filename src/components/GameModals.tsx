@@ -59,7 +59,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
       open={isOpen}
       labelledBy="game-modal-title"
       backdropClassName="bg-slate-900/35 dark:bg-black/65"
-      panelClassName="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900"
+      panelClassName="max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-slate-200 bg-white p-7 shadow-[0_24px_60px_-15px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900"
     >
         <div className="flex items-start gap-3.5">
           <div
@@ -71,7 +71,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
           >
             {isVictory ? <CheckCircle2 className="h-6 w-6" /> : <HeartCrack className="h-6 w-6" />}
           </div>
-          <div>
+          <div className="min-w-0 flex-1">
             <h2 id="game-modal-title" className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {isVictory ? (isPerfect ? `Level ${level} · Clean Sweep` : `Level ${level} Cleared`) : 'Out of Lives'}
             </h2>
@@ -81,15 +81,18 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 : `You ran out of lives on ${diffLabel} Level ${level}.`}
             </p>
             {isVictory && artwork && (
-              <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <p
+                className="mt-1.5 truncate text-xs leading-normal text-slate-500 dark:text-slate-400"
+                title={`${artwork.title} — ${artwork.artistDisplay}${artwork.dateDisplay ? ` · ${artwork.dateDisplay}` : ''}`}
+              >
                 {isSafeArtworkUrl(artwork.artworkUrl) ? (
                   <a
                     href={artwork.artworkUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-baseline gap-1 font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400"
+                    className="inline-flex max-w-[55%] items-baseline gap-1 truncate font-semibold text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-blue-600 hover:decoration-blue-500 dark:text-slate-200 dark:decoration-slate-600 dark:hover:text-blue-400 align-bottom"
                   >
-                    <span>{artwork.title}</span>
+                    <span className="truncate">{artwork.title}</span>
                     <ExternalLink className="h-3 w-3 shrink-0 self-center" aria-hidden="true" />
                   </a>
                 ) : (

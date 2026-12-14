@@ -23,6 +23,30 @@
     -webkit-touch-callout: none;
   }
 
+  @media (display-mode: standalone), (display-mode: fullscreen) {
+    html,
+    body,
+    #root {
+      height: 100vh;
+    }
+
+    .pwa-full-overlay {
+      height: 100vh;
+      bottom: auto;
+    }
+  }
+
+  html.pwa-standalone,
+  html.pwa-standalone body,
+  html.pwa-standalone #root {
+    height: 100vh;
+  }
+
+  html.pwa-standalone .pwa-full-overlay {
+    height: 100vh;
+    bottom: auto;
+  }
+
   input,
   textarea {
     -webkit-user-select: text;

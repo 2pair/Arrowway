@@ -425,17 +425,21 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                         href={secretResult.artworkUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-slate-800 underline decoration-slate-300 underline-offset-2 hover:text-blue-600 dark:text-slate-100 dark:decoration-slate-600 dark:hover:text-blue-400"
+                        className="inline-flex max-w-full items-center gap-1 font-semibold text-slate-800 underline decoration-slate-300 underline-offset-2 hover:text-blue-600 dark:text-slate-100 dark:decoration-slate-600 dark:hover:text-blue-400"
+                        title={secretResult.title}
                       >
-                        <span>{secretResult.title}</span>
+                        <span className="truncate">{secretResult.title}</span>
                         <ExternalLink className="h-3 w-3 shrink-0" />
                       </a>
                     ) : (
-                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      <div className="truncate font-semibold text-slate-800 dark:text-slate-100" title={secretResult.title}>
                         {secretResult.title}
                       </div>
                     )}
-                    <div className="mt-0.5 text-slate-500 dark:text-slate-400">
+                    <div
+                      className="mt-0.5 truncate text-slate-500 dark:text-slate-400"
+                      title={`${secretResult.artistDisplay}${secretResult.dateDisplay ? ` · ${secretResult.dateDisplay}` : ''}`}
+                    >
                       {secretResult.artistDisplay}
                       {secretResult.dateDisplay ? ` · ${secretResult.dateDisplay}` : ''}
                     </div>

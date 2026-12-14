@@ -56,14 +56,14 @@ export const ModalFrame: React.FC<ModalFrameProps> = ({
         paddingLeft: 'env(safe-area-inset-left)',
         paddingRight: 'env(safe-area-inset-right)',
       }}
-      className={`fixed inset-0 ${zIndexClassName} flex items-center justify-center ${containerClassName}`}
+      className={`pwa-full-overlay fixed inset-0 ${zIndexClassName} flex items-center justify-center ${containerClassName}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
       onClick={onBackdropClick}
     >
       <div
-        className={`fixed inset-0 backdrop-blur-[2px] transition-opacity duration-[180ms] ease-out ${backdropClassName} ${
+        className={`pwa-full-overlay fixed inset-0 backdrop-blur-[2px] transition-opacity duration-[180ms] ease-out ${backdropClassName} ${
           entered ? 'opacity-100' : 'opacity-0'
         }`}
         aria-hidden="true"

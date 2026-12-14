@@ -119,13 +119,16 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const activeStroke = darkMode ? '#F1F5F9' : ARROW_INK_COLOR;
 
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col items-center justify-center overflow-hidden overscroll-none touch-none px-4 py-3 sm:px-6 sm:py-4">
+    <main
+      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))' }}
+      className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col items-center justify-center overflow-hidden overscroll-none touch-none px-4 pt-3 sm:px-6 sm:pt-4"
+    >
       <div className="max-h-full w-full overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_16px_44px_-16px_rgba(15,23,42,0.10)] dark:border-slate-800 dark:bg-slate-900 dark:shadow-[0_20px_50px_-16px_rgba(0,0,0,0.55)] sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+        <div className="flex w-full min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
           {/* Miniature live preview of last played puzzle */}
           <div
             style={{ aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
-            className="mx-auto h-[26dvh] min-h-[120px] max-h-[240px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[54dvh] sm:max-h-[320px] sm:w-auto"
+            className="mx-auto h-[26dvh] min-h-[120px] max-h-[240px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[46dvh] sm:max-h-[300px] sm:w-auto"
           >
             <svg
               viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
@@ -183,7 +186,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </div>
 
           {/* Last Played Puzzle Details & Actions */}
-          <div className="flex flex-1 flex-col justify-between">
+          <div className="flex flex-1 min-w-0 flex-col justify-between">
             <div>
               <div className="flex items-center justify-between gap-3">
                 <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
@@ -244,19 +247,19 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 role="switch"
                 aria-checked={artMode}
                 onClick={onToggleArtMode}
-                className={`mt-3 flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
+                className={`mt-3 flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-2 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
                   artMode
                     ? 'border-slate-900/20 bg-slate-100/90 text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <Palette
                     className={`h-4 w-4 shrink-0 ${
                       artMode ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
                     }`}
                   />
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">Art Mode</div>
                     <div
                       className="truncate text-[11px] text-slate-500 dark:text-slate-400"
@@ -277,7 +280,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                   </div>
                 </div>
                 <span
-                  className={`font-mono-tabular shrink-0 text-xs font-semibold ${
+                  className={`font-mono-tabular shrink-0 pl-1.5 text-xs font-semibold ${
                     artMode ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
                   }`}
                 >
@@ -286,7 +289,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
               </button>
             </div>
 
-            <div className="mt-4 flex flex-col gap-2.5">
+            <div className="mt-4 flex flex-col gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={onStartOrResume}
@@ -296,11 +299,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <span>{hasInProgressSave ? `Continue Level ${level}` : `Play Level ${level}`}</span>
               </button>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={onOpenDifficulty}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Layers className="h-3.5 w-3.5" />
                   <span>Difficulty</span>
@@ -309,7 +312,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 <button
                   type="button"
                   onClick={onOpenOptions}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   <span>Options</span>
@@ -320,7 +323,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     type="button"
                     onClick={onResetAndPlay}
                     title="Start this level fresh"
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     <span>Reset</span>
