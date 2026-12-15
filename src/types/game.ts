@@ -41,7 +41,9 @@ export type GameStatus = 'MENU' | 'PLAYING' | 'VICTORY' | 'GAME_OVER';
 export interface DifficultyStats {
   lastCompletedLevel: number;
   solvedCount: number;
-  bestTimeMs: number | null;
+  bestTimeMs: number | null; // legacy fallback
+  bestTimeLivesOffMs: number | null;
+  bestTimeLivesOnMs: number | null;
   perfectCount: number;
 }
 
@@ -55,6 +57,11 @@ export interface ActivePuzzleSave {
   hintsUsed: number;
   livesRemaining: number;
   elapsedMs: number;
+}
+
+export interface PuzzleBestTimes {
+  bestTimeOffMs: number | null;
+  bestTimeOnMs: number | null;
 }
 
 export interface SavedPreferences {
@@ -72,6 +79,7 @@ export interface SavedPreferences {
   statsByDifficulty: Record<DifficultyId, DifficultyStats>;
   currentLevelByDifficulty: Record<DifficultyId, number>;
   savesByPuzzle: Record<string, ActivePuzzleSave>;
+  puzzleBestTimes?: Record<string, PuzzleBestTimes>; // key: "difficulty:level"
   activeSave?: ActivePuzzleSave | null;
   savesByDifficulty?: Record<DifficultyId, ActivePuzzleSave | null>;
 }

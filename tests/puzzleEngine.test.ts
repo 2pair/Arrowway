@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -42,6 +43,14 @@ import {
   shiftColorForDarkCanvas,
   shiftColorForLightCanvas,
 } from '../src/utils/artMode';
+import {
+  createEmptyStats,
+  getPuzzleKey,
+  loadPreferences,
+  savePreferences,
+  STORAGE_KEY,
+} from '../src/utils/preferences';
+import { DifficultyId, SavedPreferences } from '../src/types/game';
 
 test('all difficulty boards generate valid, contiguous, deterministic, 100%-solvable mazes', () => {
   for (const diff of DIFFICULTY_ORDER) {
@@ -658,4 +667,400 @@ test('rapid sequential taps clear in-flight arrows without blocking or losing st
   assert.equal(clearedOrder.length, board.arrows.length);
   assert.deepEqual(clearedOrder, solveOrder);
 });
+
+test('RNG stability locks canonical puzzle layouts and art seeds/colors across difficulties and levels', () => {
+  const CANONICAL_SEEDS: ReadonlyArray<{
+    difficulty: DifficultyId;
+    level: number;
+    cols: number;
+    rows: number;
+    arrowCount: number;
+    initialFreeCount: number;
+    cascadeDepth: number;
+    firstArrowId: string;
+    lastArrowId: string;
+    layoutHash: string;
+    solveHash: string;
+    artSeed: number;
+    provider: 'artic' | 'cleveland' | 'met';
+    providerIndex: number;
+    imageSeed: number;
+    clevelandAccession: string | null;
+    artColorsHash: string;
+  }> = [
+    {
+      difficulty: 'classic',
+      level: 1,
+      cols: 14,
+      rows: 24,
+      arrowCount: 92,
+      initialFreeCount: 31,
+      cascadeDepth: 26,
+      firstArrowId: '1,13',
+      lastArrowId: '0,3',
+      layoutHash: '67885ac6f829b4babd4213aef7817d4f17dac430f7780daf824ec47a7c3fba26',
+      solveHash: '8c0b66fc9a831986cf671ea28b626fd8fdd3f31d276f56e438ebff06afaa999f',
+      artSeed: 1802210007,
+      provider: 'artic',
+      providerIndex: 0,
+      imageSeed: 2449600941,
+      clevelandAccession: null,
+      artColorsHash: '119a672084b5687f46c4cbd01c20858907fde6f8cd0677a598dfeeb416ca2b52',
+    },
+    {
+      difficulty: 'classic',
+      level: 7,
+      cols: 14,
+      rows: 24,
+      arrowCount: 91,
+      initialFreeCount: 28,
+      cascadeDepth: 20,
+      firstArrowId: '12,5',
+      lastArrowId: '0,5',
+      layoutHash: 'e71dffa7fe0807120a5e98b6847de10c2886a6346a10d46de7cacfa79495be9c',
+      solveHash: '65e46e1fcbb1acf0696b2f0a08b324ac866c9b2985fdf66617d66988c02180b9',
+      artSeed: 3312280314,
+      provider: 'artic',
+      providerIndex: 0,
+      imageSeed: 940047418,
+      clevelandAccession: null,
+      artColorsHash: '178ad522ec182926eca2026ec59bdf16c815cf6fbfa44bf2207b37a4cf237bd4',
+    },
+    {
+      difficulty: 'twisted',
+      level: 2,
+      cols: 20,
+      rows: 34,
+      arrowCount: 179,
+      initialFreeCount: 39,
+      cascadeDepth: 25,
+      firstArrowId: '5,23',
+      lastArrowId: '13,33',
+      layoutHash: 'b80e25120eea36b4dba86c37f5299584e4a4301a13d6f16b7fecb7132e1c901e',
+      solveHash: '4f16c8b9fb7961a88ad4c1a4f02c12e591fad6eba58b6bb12fda71f9d96d4aa6',
+      artSeed: 3278050861,
+      provider: 'cleveland',
+      providerIndex: 1,
+      imageSeed: 2829739521,
+      clevelandAccession: '1980.238',
+      artColorsHash: '08e6443a364757475e6dca6a0b7e1ed8375925ebc26f8b50c24a2942cd8c236d',
+    },
+    {
+      difficulty: 'twisted',
+      level: 9,
+      cols: 20,
+      rows: 34,
+      arrowCount: 176,
+      initialFreeCount: 36,
+      cascadeDepth: 48,
+      firstArrowId: '19,15',
+      lastArrowId: '3,29',
+      layoutHash: '52d4ac1acbd158d329b4bdc45a3a9beada019bcd9b6df353d4fb082c6d034b1d',
+      solveHash: '88173a59c4c08ce6abca1b33bfc479b220eddc33ad95c11ae4cd83b27a967acb',
+      artSeed: 55189225,
+      provider: 'cleveland',
+      providerIndex: 1,
+      imageSeed: 4017136787,
+      clevelandAccession: '1960.108',
+      artColorsHash: '3c55b06e3e295ca60c2198fcc6a092c91e6a8263c121d5f6de5678bf08a7b834',
+    },
+    {
+      difficulty: 'intricate',
+      level: 3,
+      cols: 28,
+      rows: 48,
+      arrowCount: 339,
+      initialFreeCount: 69,
+      cascadeDepth: 65,
+      firstArrowId: '18,35',
+      lastArrowId: '25,39',
+      layoutHash: '1a9fdfa9ca2366ca8bd6f005696cbfaba106d4eea5dbe8f69b0a78b66734b24a',
+      solveHash: 'a2e3d02ef578f7273c351adf88f9852abf1a52b2d1827a0719a7e7012950fabf',
+      artSeed: 2448199977,
+      provider: 'artic',
+      providerIndex: 0,
+      imageSeed: 531365928,
+      clevelandAccession: null,
+      artColorsHash: '880681f87066eb9e337b6792f85c61253f1141ab6bdc690ad47dbaa6abeb49a1',
+    },
+    {
+      difficulty: 'master',
+      level: 4,
+      cols: 40,
+      rows: 68,
+      arrowCount: 616,
+      initialFreeCount: 97,
+      cascadeDepth: 144,
+      firstArrowId: '35,9',
+      lastArrowId: '35,67',
+      layoutHash: 'e30d836cec35da5c9f00f518bee4914cf44decfd337fa7349034ae610f301494',
+      solveHash: 'a080c4b037e66d030789fbf7ed32c003841e0ccc08dc1ee26bf9e1ee4f92d09e',
+      artSeed: 3725386671,
+      provider: 'artic',
+      providerIndex: 0,
+      imageSeed: 362961815,
+      clevelandAccession: null,
+      artColorsHash: '72a13b667bc3375c0f1cf3ffc2668e8c089ee0e13e83ceb1abfe4e25ceb15b60',
+    },
+    {
+      difficulty: 'apex',
+      level: 1,
+      cols: 56,
+      rows: 96,
+      arrowCount: 1264,
+      initialFreeCount: 151,
+      cascadeDepth: 213,
+      firstArrowId: '53,58',
+      lastArrowId: '46,45',
+      layoutHash: 'cf0b8e23a992cb79060f888270ec67e80e95c13090045c410e923fa2243a1772',
+      solveHash: '38d5e1c777c45a47da1e0e57a9e7650ea6e9ccd71de028d5d752dce9a47359a2',
+      artSeed: 3513942491,
+      provider: 'met',
+      providerIndex: 2,
+      imageSeed: 287922026,
+      clevelandAccession: null,
+      artColorsHash: '0b1a9a3e08d187d796b8dd8ca9976972961c92e301fc3a88b09e3772d3a3b6f5',
+    },
+  ];
+
+  for (const expected of CANONICAL_SEEDS) {
+    const label = `${expected.difficulty}:${expected.level}`;
+    const board = generatePuzzle(expected.difficulty, expected.level);
+
+    assert.equal(board.id, `${expected.difficulty}-level-${expected.level}`, `${label} id`);
+    assert.equal(board.cols, expected.cols, `${label} cols`);
+    assert.equal(board.rows, expected.rows, `${label} rows`);
+    assert.equal(board.arrows.length, expected.arrowCount, `${label} arrowCount`);
+    assert.equal(board.initialFreeCount, expected.initialFreeCount, `${label} initialFreeCount`);
+    assert.equal(board.cascadeDepth, expected.cascadeDepth, `${label} cascadeDepth`);
+    assert.equal(board.arrows[0]?.id, expected.firstArrowId, `${label} firstArrowId`);
+    assert.equal(
+      board.arrows[board.arrows.length - 1]?.id,
+      expected.lastArrowId,
+      `${label} lastArrowId`
+    );
+
+    const canonicalLayout = board.arrows
+      .map((a) => `${a.id}:${a.dir}:${a.cells.map((c) => `${c.c},${c.r}`).join(';')}`)
+      .join('|');
+    const layoutHash = createHash('sha256').update(canonicalLayout).digest('hex');
+    assert.equal(layoutHash, expected.layoutHash, `${label} canonical layout hash must not drift`);
+
+    const solveOrder = computeSolveOrder(board.arrows, board.cols, board.rows);
+    const solveHash = createHash('sha256').update(solveOrder.join('|')).digest('hex');
+    assert.equal(solveHash, expected.solveHash, `${label} canonical solve order hash must not drift`);
+
+    // Canonical art provider & seed derivation + color mapping
+    const seedKey = `${expected.difficulty}:level:${expected.level}`;
+    assert.equal(deriveSeedUint32(seedKey), expected.artSeed, `${label} art seed`);
+
+    const artPick = selectProviderFromSeed(seedKey);
+    assert.equal(artPick.provider, expected.provider, `${label} art provider`);
+    assert.equal(artPick.providerIndex, expected.providerIndex, `${label} art providerIndex`);
+    assert.equal(artPick.providerSeed, expected.artSeed, `${label} art providerSeed`);
+    assert.equal(artPick.imageSeed, expected.imageSeed, `${label} art imageSeed`);
+
+    if (expected.clevelandAccession !== null) {
+      const accession = CLEVELAND_ACCESSIONS[artPick.imageSeed % CLEVELAND_ACCESSIONS.length];
+      assert.equal(accession, expected.clevelandAccession, `${label} Cleveland accession`);
+      assert.equal(
+        buildClevelandImageUrl(accession),
+        `https://openaccess-cdn.clevelandart.org/${expected.clevelandAccession}/${expected.clevelandAccession}_web.jpg`
+      );
+    }
+
+    const rgba = new Uint8ClampedArray(board.cols * board.rows * 4);
+    for (let i = 0; i < board.cols * board.rows; i++) {
+      rgba[i * 4] = (i * 37 + expected.level * 19) % 256;
+      rgba[i * 4 + 1] = (i * 73 + expected.level * 41) % 256;
+      rgba[i * 4 + 2] = (i * 113 + expected.level * 67) % 256;
+      rgba[i * 4 + 3] = 255;
+    }
+    const colors = buildArtworkColorsFromPixels(rgba, board.arrows, board.cols, board.rows);
+    const colorCanonical = JSON.stringify({
+      cellSample: [
+        colors.cellColors[0],
+        colors.cellColors[Math.floor(colors.cellColors.length / 2)],
+        colors.cellColors[colors.cellColors.length - 1],
+      ],
+      light: board.arrows.map((a) => `${a.id}=${colors.arrowColorsLight[a.id]}`),
+      dark: board.arrows.map((a) => `${a.id}=${colors.arrowColorsDark[a.id]}`),
+    });
+    const artColorsHash = createHash('sha256').update(colorCanonical).digest('hex');
+    assert.equal(artColorsHash, expected.artColorsHash, `${label} canonical art colors hash must not drift`);
+  }
+});
+
+test('settings and progress migrate cleanly from legacy versions and persist across saves', () => {
+  const originalLocalStorage = (globalThis as { localStorage?: Storage }).localStorage;
+  const store = new Map<string, string>();
+
+  (globalThis as { localStorage?: Storage }).localStorage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  };
+
+  try {
+    // 1. Legacy v1 payload migration (hideTimer/hideErrors/darkMode, legacy bestTimeMs, activeSave, savesByDifficulty)
+    const legacyPayload = {
+      difficulty: 'twisted',
+      livesEnabled: false,
+      hideTimer: true,
+      hideErrors: false,
+      soundEnabled: false,
+      darkMode: true,
+      artMode: true,
+      streak: 6,
+      statsByDifficulty: {
+        classic: {
+          lastCompletedLevel: 4,
+          solvedCount: 4,
+          bestTimeMs: 42150,
+          perfectCount: 2,
+        },
+        twisted: {
+          lastCompletedLevel: 2,
+          solvedCount: 2,
+          bestTimeMs: 91200,
+          perfectCount: 1,
+        },
+      },
+      savesByDifficulty: {
+        intricate: {
+          difficulty: 'intricate',
+          level: 2,
+          clearedOrder: ['4,5', '8,9'],
+          mistakes: 1,
+          hintsUsed: 0,
+          livesRemaining: 2,
+          elapsedMs: 18400,
+        },
+      },
+      activeSave: {
+        difficulty: 'twisted',
+        level: 3,
+        clearedOrder: ['1,2', '3,4', '5,6'],
+        mistakes: 0,
+        hintsUsed: 1,
+        livesRemaining: 3,
+        elapsedMs: 25300,
+      },
+    };
+    store.set(STORAGE_KEY, JSON.stringify(legacyPayload));
+
+    const migrated = loadPreferences();
+    assert.equal(migrated.difficulty, 'twisted');
+    assert.equal(migrated.showTimer, false);
+    assert.equal(migrated.showErrors, true);
+    assert.equal(migrated.soundEnabled, false);
+    assert.equal(migrated.themeMode, 'dark');
+    assert.equal(migrated.artMode, true);
+    assert.equal(migrated.streak, 6);
+
+    // Legacy bestTimeMs migrates into bestTimeLivesOffMs while keeping bestTimeLivesOnMs null
+    assert.equal(migrated.statsByDifficulty.classic.lastCompletedLevel, 4);
+    assert.equal(migrated.statsByDifficulty.classic.bestTimeLivesOffMs, 42150);
+    assert.equal(migrated.statsByDifficulty.classic.bestTimeLivesOnMs, null);
+    assert.equal(migrated.statsByDifficulty.twisted.bestTimeLivesOffMs, 91200);
+
+    // Legacy activeSave + savesByDifficulty migrate into savesByPuzzle and currentLevelByDifficulty
+    assert.equal(migrated.currentLevelByDifficulty.classic, 5);
+    assert.equal(migrated.currentLevelByDifficulty.twisted, 3);
+    assert.equal(migrated.currentLevelByDifficulty.intricate, 2);
+    assert.deepEqual(migrated.savesByPuzzle[getPuzzleKey('twisted', 3)]?.clearedOrder, ['1,2', '3,4', '5,6']);
+    assert.deepEqual(migrated.savesByPuzzle[getPuzzleKey('intricate', 2)]?.clearedOrder, ['4,5', '8,9']);
+
+    // Idempotent round-trip save -> reload preserves migrated state
+    assert.equal(savePreferences(migrated), true);
+    const reloadedMigrated = loadPreferences();
+    assert.deepEqual(reloadedMigrated, migrated);
+
+    // 2. Current v2 round-trip with differentiated Lives-Off/On best times, puzzleBestTimes, and Lives-On-only isolation
+    const stats = createEmptyStats();
+    stats.classic = {
+      lastCompletedLevel: 5,
+      solvedCount: 6,
+      bestTimeMs: 31200,
+      bestTimeLivesOffMs: 31200,
+      bestTimeLivesOnMs: 38900,
+      perfectCount: 3,
+    };
+    stats.master = {
+      lastCompletedLevel: 1,
+      solvedCount: 1,
+      bestTimeMs: 145000,
+      bestTimeLivesOffMs: null,
+      bestTimeLivesOnMs: 145000,
+      perfectCount: 1,
+    };
+
+    const v2Prefs: SavedPreferences = {
+      difficulty: 'master',
+      livesEnabled: true,
+      showTimer: true,
+      showErrors: false,
+      soundEnabled: true,
+      themeMode: 'light',
+      artMode: true,
+      streak: 11,
+      statsByDifficulty: stats,
+      currentLevelByDifficulty: {
+        classic: 6,
+        twisted: 1,
+        intricate: 1,
+        master: 2,
+        apex: 1,
+      },
+      savesByPuzzle: {
+        'classic:6': {
+          difficulty: 'classic',
+          level: 6,
+          clearedOrder: ['2,2'],
+          mistakes: 0,
+          hintsUsed: 0,
+          livesRemaining: 3,
+          elapsedMs: 4100,
+        },
+      },
+      puzzleBestTimes: {
+        'classic:1': { bestTimeOffMs: 31200, bestTimeOnMs: 38900 },
+        'master:1': { bestTimeOffMs: null, bestTimeOnMs: 145000 },
+      },
+    };
+
+    assert.equal(savePreferences(v2Prefs), true);
+    const reloadedV2 = loadPreferences();
+    assert.deepEqual(reloadedV2, v2Prefs);
+    assert.equal(
+      reloadedV2.statsByDifficulty.master.bestTimeLivesOffMs,
+      null,
+      'Lives-On best time must not leak into bestTimeLivesOffMs across reload'
+    );
+    assert.equal(reloadedV2.statsByDifficulty.master.bestTimeLivesOnMs, 145000);
+
+    // 3. Corrupt JSON fallback safety
+    store.set(STORAGE_KEY, '{corrupt json');
+    const fallback = loadPreferences();
+    assert.equal(fallback.difficulty, 'classic');
+    assert.equal(fallback.streak, 0);
+    assert.deepEqual(fallback.savesByPuzzle, {});
+  } finally {
+    if (originalLocalStorage === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = originalLocalStorage;
+    }
+  }
+});
+
 

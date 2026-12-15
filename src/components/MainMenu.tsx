@@ -18,6 +18,7 @@ interface MainMenuProps {
   level: number;
   stats: DifficultyStats;
   activeSave: ActivePuzzleSave | null;
+  puzzleBestTimes: Record<string, { bestTimeOffMs: number | null; bestTimeOnMs: number | null }>;
   livesEnabled: boolean;
   showTimer: boolean;
   darkMode?: boolean;
@@ -38,6 +39,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   level,
   stats,
   activeSave,
+  puzzleBestTimes,
   livesEnabled,
   showTimer,
   darkMode = false,
@@ -53,6 +55,10 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 }) => {
   const cfg = DIFFICULTY_CONFIGS[difficulty];
   const maxUnlockedLevel = (stats?.lastCompletedLevel ?? 0) + 1;
+  const puzzleKey = `${difficulty}:${level}`;
+  const curPuzzleBest = puzzleBestTimes[puzzleKey];
+  const bestOff = curPuzzleBest?.bestTimeOffMs ?? null;
+  const bestOn = curPuzzleBest?.bestTimeOnMs ?? null;
 
   const hasInProgressSave =
     activeSave !== null &&
@@ -233,6 +239,21 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                     <span>
                       {hasInProgressSave && activeSave ? `${activeSave.livesRemaining}/3 lives` : '3 lives'}
+                    </span>
+                  </>
+                )}
+                {showTimer && bestOff !== null && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                    <span>Best {formatDuration(bestOff)}</span>
+                  </>
+                )}
+                {showTimer && bestOn !== null && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                    <span className="inline-flex items-center gap-0.5">
+                      <span>{bestOff === null ? 'Best ' : ''}{formatDuration(bestOn)}</span>
+                      <span title="Lives enabled">♥</span>
                     </span>
                   </>
                 )}

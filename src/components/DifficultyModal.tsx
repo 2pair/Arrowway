@@ -37,7 +37,7 @@ export const DifficultyModal: React.FC<DifficultyModalProps> = ({
               Difficulty
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Choose a maze density to load.
+              Choose a puzzle density to load.
             </p>
           </div>
           <button
@@ -55,6 +55,9 @@ export const DifficultyModal: React.FC<DifficultyModalProps> = ({
             const cfg = DIFFICULTY_CONFIGS[diffId];
             const stats = statsByDifficulty[diffId];
             const isActive = difficulty === diffId;
+
+            const bestOff = stats?.bestTimeLivesOffMs ?? null;
+            const bestOn = stats?.bestTimeLivesOnMs ?? null;
 
             return (
               <button
@@ -82,15 +85,26 @@ export const DifficultyModal: React.FC<DifficultyModalProps> = ({
                     {cfg.description}
                   </div>
                   <div
-                    className={`font-mono-tabular mt-0.5 text-[11px] ${
+                    className={`font-mono-tabular mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] ${
                       isActive ? 'text-slate-300 dark:text-slate-600' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    Level {(stats?.lastCompletedLevel ?? 0) + 1}
-                    {stats?.lastCompletedLevel ? ` · ${stats.lastCompletedLevel} cleared` : ''}
-                    {stats?.bestTimeMs !== null && stats?.bestTimeMs !== undefined
-                      ? ` · Best ${formatDuration(stats.bestTimeMs)}`
-                      : ''}
+                    <span>Level {(stats?.lastCompletedLevel ?? 0) + 1}</span>
+                    {bestOff !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Best {formatDuration(bestOff)}</span>
+                      </>
+                    )}
+                    {bestOn !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          <span>{bestOff === null ? 'Best ' : ''}{formatDuration(bestOn)}</span>
+                          <span className="inline-flex items-center" title="Lives enabled">♥</span>
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
                 {isActive && <Check className="h-4 w-4 shrink-0 text-white dark:text-slate-950" />}

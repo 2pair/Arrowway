@@ -36,7 +36,6 @@ import {
   ActivePuzzleSave,
   ArrowEntity,
   DifficultyId,
-  DifficultyStats,
   GameStatus,
   PuzzleBoard,
   SavedPreferences,
@@ -50,188 +49,13 @@ import {
   prefetchPuzzleArtwork,
   syncInProgressArtPriority,
 } from './utils/artMode';
+import {
+  getPuzzleKey,
+  loadPreferences,
+  MAX_LIVES,
+  savePreferences,
+} from './utils/preferences';
 import { soundEngine } from './utils/sound';
-
-const STORAGE_KEY = 'arrowway_preferences_v2';
-const MAX_LIVES = 3;
-
-function getPuzzleKey(difficulty: DifficultyId, level: number): string {
-  return `${difficulty}:${level}`;
-}
-
-function createEmptyStats(): Record<DifficultyId, DifficultyStats> {
-  return {
-    classic: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
-    twisted: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
-    intricate: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
-    master: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
-    apex: { lastCompletedLevel: 0, solvedCount: 0, bestTimeMs: null, perfectCount: 0 },
-  };
-}
-
-function createDefaultLevels(stats: Record<DifficultyId, DifficultyStats>): Record<DifficultyId, number> {
-  return {
-    classic: (stats.classic?.lastCompletedLevel ?? 0) + 1,
-    twisted: (stats.twisted?.lastCompletedLevel ?? 0) + 1,
-    intricate: (stats.intricate?.lastCompletedLevel ?? 0) + 1,
-    master: (stats.master?.lastCompletedLevel ?? 0) + 1,
-    apex: (stats.apex?.lastCompletedLevel ?? 0) + 1,
-  };
-}
-
-function parseActiveSave(raw: unknown, expectedDiff?: DifficultyId): ActivePuzzleSave | null {
-  if (
-    raw &&
-    typeof raw === 'object' &&
-    'difficulty' in raw &&
-    'level' in raw &&
-    'clearedOrder' in raw &&
-    DIFFICULTY_ORDER.includes((raw as ActivePuzzleSave).difficulty) &&
-    typeof (raw as ActivePuzzleSave).level === 'number' &&
-    Array.isArray((raw as ActivePuzzleSave).clearedOrder)
-  ) {
-    const save = raw as ActivePuzzleSave;
-    if (expectedDiff && save.difficulty !== expectedDiff) return null;
-    return {
-      difficulty: save.difficulty,
-      level: Math.max(1, Math.floor(save.level)),
-      clearedOrder: save.clearedOrder.filter((id): id is string => typeof id === 'string'),
-      mistakes: typeof save.mistakes === 'number' ? save.mistakes : 0,
-      hintsUsed: typeof save.hintsUsed === 'number' ? save.hintsUsed : 0,
-      livesRemaining:
-        typeof save.livesRemaining === 'number' ? save.livesRemaining : MAX_LIVES,
-      elapsedMs: typeof save.elapsedMs === 'number' ? save.elapsedMs : 0,
-    };
-  }
-  return null;
-}
-
-function isThemeMode(val: unknown): val is ThemeMode {
-  return val === 'system' || val === 'light' || val === 'dark';
-}
-
-function loadPreferences(): SavedPreferences {
-  const emptyStats = createEmptyStats();
-  const defaults: SavedPreferences = {
-    difficulty: 'classic',
-    livesEnabled: false,
-    showTimer: true,
-    showErrors: true,
-    soundEnabled: true,
-    themeMode: 'system',
-    artMode: false,
-    streak: 0,
-    statsByDifficulty: emptyStats,
-    currentLevelByDifficulty: createDefaultLevels(emptyStats),
-    savesByPuzzle: {},
-  };
-
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<SavedPreferences>;
-    const mergedStats = { ...emptyStats };
-    for (const diff of DIFFICULTY_ORDER) {
-      const saved = parsed.statsByDifficulty?.[diff];
-      if (saved) {
-        mergedStats[diff] = {
-          lastCompletedLevel:
-            typeof saved.lastCompletedLevel === 'number' && saved.lastCompletedLevel >= 0
-              ? Math.floor(saved.lastCompletedLevel)
-              : 0,
-          solvedCount: typeof saved.solvedCount === 'number' ? saved.solvedCount : 0,
-          bestTimeMs: typeof saved.bestTimeMs === 'number' ? saved.bestTimeMs : null,
-          perfectCount: typeof saved.perfectCount === 'number' ? saved.perfectCount : 0,
-        };
-      }
-    }
-
-    const savesByPuzzle: Record<string, ActivePuzzleSave> = {};
-    if (parsed.savesByPuzzle && typeof parsed.savesByPuzzle === 'object') {
-      for (const rawSave of Object.values(parsed.savesByPuzzle)) {
-        const valid = parseActiveSave(rawSave);
-        if (valid) {
-          savesByPuzzle[getPuzzleKey(valid.difficulty, valid.level)] = valid;
-        }
-      }
-    }
-
-    const defaultLevels = createDefaultLevels(mergedStats);
-    const currentLevelByDifficulty: Record<DifficultyId, number> = { ...defaultLevels };
-
-    // Migrate legacy savesByDifficulty
-    if (parsed.savesByDifficulty && typeof parsed.savesByDifficulty === 'object') {
-      for (const diff of DIFFICULTY_ORDER) {
-        const valid = parseActiveSave(parsed.savesByDifficulty[diff], diff);
-        if (valid) {
-          const key = getPuzzleKey(valid.difficulty, valid.level);
-          if (!savesByPuzzle[key] && valid.clearedOrder.length > 0) {
-            savesByPuzzle[key] = valid;
-          }
-          currentLevelByDifficulty[diff] = valid.level;
-        }
-      }
-    }
-
-    // Migrate legacy activeSave
-    if (parsed.activeSave) {
-      const legacySave = parseActiveSave(parsed.activeSave);
-      if (legacySave) {
-        const key = getPuzzleKey(legacySave.difficulty, legacySave.level);
-        if (!savesByPuzzle[key] && legacySave.clearedOrder.length > 0) {
-          savesByPuzzle[key] = legacySave;
-        }
-        currentLevelByDifficulty[legacySave.difficulty] = legacySave.level;
-      }
-    }
-
-    if (parsed.currentLevelByDifficulty && typeof parsed.currentLevelByDifficulty === 'object') {
-      for (const diff of DIFFICULTY_ORDER) {
-        const lvl = parsed.currentLevelByDifficulty[diff];
-        if (typeof lvl === 'number' && Number.isFinite(lvl) && lvl >= 1) {
-          currentLevelByDifficulty[diff] = Math.floor(lvl);
-        }
-      }
-    }
-
-    const difficulty =
-      parsed.difficulty && DIFFICULTY_ORDER.includes(parsed.difficulty)
-        ? parsed.difficulty
-        : defaults.difficulty;
-
-    const themeMode: ThemeMode = isThemeMode(parsed.themeMode)
-      ? parsed.themeMode
-      : parsed.darkMode === true
-        ? 'dark'
-        : 'system';
-
-    return {
-      difficulty,
-      livesEnabled: typeof parsed.livesEnabled === 'boolean' ? parsed.livesEnabled : defaults.livesEnabled,
-      showTimer:
-        typeof parsed.showTimer === 'boolean'
-          ? parsed.showTimer
-          : typeof parsed.hideTimer === 'boolean'
-            ? !parsed.hideTimer
-            : defaults.showTimer,
-      showErrors:
-        typeof parsed.showErrors === 'boolean'
-          ? parsed.showErrors
-          : typeof parsed.hideErrors === 'boolean'
-            ? !parsed.hideErrors
-            : defaults.showErrors,
-      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : defaults.soundEnabled,
-      themeMode,
-      artMode: typeof parsed.artMode === 'boolean' ? parsed.artMode : defaults.artMode,
-      streak: typeof parsed.streak === 'number' ? parsed.streak : 0,
-      statsByDifficulty: mergedStats,
-      currentLevelByDifficulty,
-      savesByPuzzle,
-    };
-  } catch {
-    return defaults;
-  }
-}
 
 export default function App() {
   const [prefs, setPrefs] = useState<SavedPreferences>(() => loadPreferences());
@@ -297,6 +121,13 @@ export default function App() {
   const [isReplaying, setIsReplaying] = useState<boolean>(false);
   const [isResumeReplaying, setIsResumeReplaying] = useState<boolean>(false);
   const [autoSolveEnabled, setAutoSolveEnabled] = useState<boolean>(false);
+  const [isNewBestTime, setIsNewBestTime] = useState<boolean>(false);
+
+  const prefsRef = useRef<SavedPreferences>(prefs);
+  prefsRef.current = prefs;
+  const autoSolveEnabledRef = useRef<boolean>(autoSolveEnabled);
+  autoSolveEnabledRef.current = autoSolveEnabled;
+  const autoSolveUsedRef = useRef<boolean>(false);
 
   const pendingOutcomeTimer = useRef<number | null>(null);
   const revealOriginalTimer = useRef<number | null>(null);
@@ -409,11 +240,7 @@ export default function App() {
     if (metaTheme) {
       metaTheme.setAttribute('content', effectiveDarkMode ? '#0F172A' : '#FFFFFF');
     }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-    } catch {
-      // Ignore storage quota errors
-    }
+    savePreferences(prefs);
   }, [prefs, effectiveDarkMode]);
 
   // Keep art cache eviction priority synced with in-progress boards and every difficulty's current level
@@ -620,6 +447,8 @@ export default function App() {
       setConfirmResetOpen(false);
       setStatus(nextStatus);
       setCanResumeFromMenuBtn(false);
+      setIsNewBestTime(false);
+      autoSolveUsedRef.current = autoSolveEnabledRef.current;
       setLivesRemaining(MAX_LIVES);
       livesRemainingRef.current = MAX_LIVES;
       setMistakes(0);
@@ -735,8 +564,11 @@ export default function App() {
       targetBoard: PuzzleBoard,
       completionElapsedMs: number,
       completionMistakes: number,
-      completionHints: number
+      completionHints: number,
+      isAutoSolveCall = false
     ) => {
+      const wasAutoSolve =
+        isAutoSolveCall || autoSolveEnabledRef.current || autoSolveUsedRef.current;
       setElapsedMs(completionElapsedMs);
       cancelTimersAndReplay();
       lastOpenedPuzzleKeyRef.current = null;
@@ -744,7 +576,7 @@ export default function App() {
       // Immediately sweep cache for current level of every difficulty (including next level)
       prefetchCurrentLevelsArt(
         {
-          ...prefs.currentLevelByDifficulty,
+          ...prefsRef.current.currentLevelByDifficulty,
           [targetBoard.difficulty]: targetBoard.level + 1,
         },
         targetBoard.difficulty
@@ -795,15 +627,72 @@ export default function App() {
       pendingOutcomeTimer.current = window.setTimeout(() => {
         pendingOutcomeTimer.current = null;
         soundEngine.playVictory();
-        setStatus('VICTORY');
         const completedKey = getPuzzleKey(targetBoard.difficulty, targetBoard.level);
+        const isAutoFinal =
+          wasAutoSolve || autoSolveEnabledRef.current || autoSolveUsedRef.current;
+        const latestPrefs = prefsRef.current;
+        const existingBeforeSave = latestPrefs.puzzleBestTimes?.[completedKey];
+        const prevPuzzleBest = latestPrefs.livesEnabled
+          ? (existingBeforeSave?.bestTimeOnMs ?? null)
+          : (existingBeforeSave?.bestTimeOffMs ?? null);
+        const achievedNewBest =
+          !isAutoFinal && (prevPuzzleBest === null || completionElapsedMs < prevPuzzleBest);
+
+        setIsNewBestTime(achievedNewBest);
+        setStatus('VICTORY');
+
         setPrefs((prev) => {
           const curStats = prev.statsByDifficulty[targetBoard.difficulty];
           const isPerfect = completionMistakes === 0 && completionHints === 0;
-          const nextBest =
-            curStats.bestTimeMs === null
-              ? completionElapsedMs
-              : Math.min(curStats.bestTimeMs, completionElapsedMs);
+          const isLives = prev.livesEnabled;
+
+          const existingPuzzleBest = prev.puzzleBestTimes?.[completedKey] ?? {
+            bestTimeOffMs: null,
+            bestTimeOnMs: null,
+          };
+          let newBestOff = existingPuzzleBest.bestTimeOffMs;
+          let newBestOn = existingPuzzleBest.bestTimeOnMs;
+
+          if (!isAutoFinal) {
+            if (!isLives) {
+              if (newBestOff === null || completionElapsedMs < newBestOff) {
+                newBestOff = completionElapsedMs;
+              }
+            } else {
+              if (newBestOn === null || completionElapsedMs < newBestOn) {
+                newBestOn = completionElapsedMs;
+              }
+            }
+          }
+
+          const nextPuzzleBestTimes = {
+            ...(prev.puzzleBestTimes ?? {}),
+            [completedKey]: { bestTimeOffMs: newBestOff, bestTimeOnMs: newBestOn },
+          };
+
+          const curOff = curStats.bestTimeLivesOffMs;
+          const curOn = curStats.bestTimeLivesOnMs;
+
+          let nextOff = curOff;
+          let nextOn = curOn;
+
+          if (!isAutoFinal) {
+            if (!isLives) {
+              if (nextOff === null || completionElapsedMs < nextOff) {
+                nextOff = completionElapsedMs;
+              }
+            } else {
+              if (nextOn === null || completionElapsedMs < nextOn) {
+                nextOn = completionElapsedMs;
+              }
+            }
+          }
+
+          const globalLegacyBest =
+            nextOff !== null && nextOn !== null
+              ? Math.min(nextOff, nextOn)
+              : (nextOff ?? nextOn);
+
           const { [completedKey]: _removed, ...restSaves } = prev.savesByPuzzle;
           return {
             ...prev,
@@ -813,7 +702,9 @@ export default function App() {
               [targetBoard.difficulty]: {
                 lastCompletedLevel: Math.max(curStats.lastCompletedLevel, targetBoard.level),
                 solvedCount: curStats.solvedCount + 1,
-                bestTimeMs: nextBest,
+                bestTimeMs: globalLegacyBest,
+                bestTimeLivesOffMs: nextOff,
+                bestTimeLivesOnMs: nextOn,
                 perfectCount: curStats.perfectCount + (isPerfect ? 1 : 0),
               },
             },
@@ -821,12 +712,13 @@ export default function App() {
               ...prev.currentLevelByDifficulty,
               [targetBoard.difficulty]: targetBoard.level + 1,
             },
+            puzzleBestTimes: nextPuzzleBestTimes,
             savesByPuzzle: restSaves,
           };
         });
       }, hasArtReveal ? 3800 : 680);
     },
-    [prefs.currentLevelByDifficulty, prefs.artMode, artData, cancelTimersAndReplay]
+    [prefs.artMode, autoSolveEnabled, artData, cancelTimersAndReplay]
   );
 
   /**
@@ -863,6 +755,8 @@ export default function App() {
     setComboStreak(0);
     setAccumulatedMs(save.elapsedMs);
     setElapsedMs(save.elapsedMs);
+    setIsNewBestTime(false);
+    autoSolveUsedRef.current = autoSolveEnabledRef.current;
     setStatus('PLAYING');
 
     clearedOrderRef.current = validClearedOrder;
@@ -937,6 +831,7 @@ export default function App() {
     const startingClearedOrder = clearedOrder.filter((id) => arrowById.has(id));
     if (startingClearedOrder.length >= board.arrows.length) return;
 
+    autoSolveUsedRef.current = true;
     const remainingSolveOrder = computeSolveOrder(
       board.arrows,
       board.cols,
@@ -946,7 +841,7 @@ export default function App() {
     const completionElapsed = getCurrentElapsed();
 
     startStaggeredReplay(startingClearedOrder, remainingSolveOrder, arrowById, false, () => {
-      completePuzzleSequence(board, completionElapsed, mistakes, hintsUsed);
+      completePuzzleSequence(board, completionElapsed, mistakes, hintsUsed, true);
     });
   }, [
     autoSolveEnabled,
@@ -975,12 +870,7 @@ export default function App() {
     if (status === 'PLAYING') {
       const currentElapsed = getCurrentElapsed();
       if (activeClearedOrder.length >= board.arrows.length) {
-        const curStats = prefs.statsByDifficulty[board.difficulty];
         const isPerfect = mistakes === 0 && hintsUsed === 0;
-        const nextBest =
-          curStats.bestTimeMs === null
-            ? currentElapsed
-            : Math.min(curStats.bestTimeMs, currentElapsed);
         const nextLevel = board.level + 1;
         prefetchCurrentLevelsArt(
           {
@@ -1015,7 +905,54 @@ export default function App() {
         setComboStreak(0);
         setStartedAt(null);
         setPrefs((prev) => {
+          const curStats = prev.statsByDifficulty[board.difficulty];
           const { [currentKey]: _removed, ...restSaves } = prev.savesByPuzzle;
+          const isLives = prev.livesEnabled;
+          const isAuto = autoSolveEnabledRef.current || autoSolveUsedRef.current;
+
+          const existingPuzzleBest = prev.puzzleBestTimes?.[currentKey] ?? { bestTimeOffMs: null, bestTimeOnMs: null };
+          let newBestOff = existingPuzzleBest.bestTimeOffMs;
+          let newBestOn = existingPuzzleBest.bestTimeOnMs;
+
+          if (!isAuto) {
+            if (!isLives) {
+              if (newBestOff === null || currentElapsed < newBestOff) {
+                newBestOff = currentElapsed;
+              }
+            } else {
+              if (newBestOn === null || currentElapsed < newBestOn) {
+                newBestOn = currentElapsed;
+              }
+            }
+          }
+
+          const nextPuzzleBestTimes = {
+            ...(prev.puzzleBestTimes ?? {}),
+            [currentKey]: { bestTimeOffMs: newBestOff, bestTimeOnMs: newBestOn },
+          };
+
+          const curOff = curStats.bestTimeLivesOffMs;
+          const curOn = curStats.bestTimeLivesOnMs;
+
+          let nextOff = curOff;
+          let nextOn = curOn;
+
+          if (!isAuto) {
+            if (!isLives) {
+              if (nextOff === null || currentElapsed < nextOff) {
+                nextOff = currentElapsed;
+              }
+            } else {
+              if (nextOn === null || currentElapsed < nextOn) {
+                nextOn = currentElapsed;
+              }
+            }
+          }
+
+          const globalLegacyBest = nextOff !== null && nextOn !== null
+            ? Math.min(nextOff, nextOn)
+            : (nextOff ?? nextOn);
+
           return {
             ...prev,
             streak: prev.streak + 1,
@@ -1024,7 +961,9 @@ export default function App() {
               [board.difficulty]: {
                 lastCompletedLevel: Math.max(curStats.lastCompletedLevel, board.level),
                 solvedCount: curStats.solvedCount + 1,
-                bestTimeMs: nextBest,
+                bestTimeMs: globalLegacyBest,
+                bestTimeLivesOffMs: nextOff,
+                bestTimeLivesOnMs: nextOn,
                 perfectCount: curStats.perfectCount + (isPerfect ? 1 : 0),
               },
             },
@@ -1032,6 +971,7 @@ export default function App() {
               ...prev.currentLevelByDifficulty,
               [board.difficulty]: nextLevel,
             },
+            puzzleBestTimes: nextPuzzleBestTimes,
             savesByPuzzle: restSaves,
           };
         });
@@ -1067,6 +1007,7 @@ export default function App() {
         setElapsedMs(0);
       }
     }
+    setIsNewBestTime(false);
     setStatus('MENU');
   }, [
     cancelTimersAndReplay,
@@ -1078,6 +1019,7 @@ export default function App() {
     mistakes,
     hintsUsed,
     livesRemaining,
+    autoSolveEnabled,
     prefs.statsByDifficulty,
     prefs.currentLevelByDifficulty,
     prefs.savesByPuzzle,
@@ -1602,6 +1544,7 @@ export default function App() {
           level={currentLevel}
           stats={currentStats}
           activeSave={currentPuzzleSave}
+          puzzleBestTimes={prefs.puzzleBestTimes ?? {}}
           livesEnabled={prefs.livesEnabled}
           showTimer={prefs.showTimer}
           darkMode={effectiveDarkMode}
@@ -1808,6 +1751,7 @@ export default function App() {
         clearedArrows={clearedIds.size}
         totalArrows={board.arrows.length}
         artwork={prefs.artMode ? artData : null}
+        isNewBest={isNewBestTime}
         onNextLevel={handleNextLevel}
         onRetrySame={() => resetBoardProgress(undefined, 'PLAYING')}
         onMainMenu={handleReturnToMenu}

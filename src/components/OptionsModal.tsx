@@ -223,7 +223,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             <div className="flex items-center gap-3">
               <Heart className={`h-4 w-4 ${livesEnabled ? 'fill-red-600 text-red-600 dark:fill-red-500 dark:text-red-500' : 'text-slate-400 dark:text-slate-500'}`} />
               <div>
-                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Lives (3 Hearts)</div>
+                <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Lives</div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">Limit mistakes to 3 per level</div>
               </div>
             </div>

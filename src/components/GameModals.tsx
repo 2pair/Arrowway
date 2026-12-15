@@ -19,6 +19,7 @@ interface GameModalsProps {
   clearedArrows?: number;
   totalArrows: number;
   artwork?: ArtworkMetadata | null;
+  isNewBest?: boolean;
   onNextLevel: () => void;
   onRetrySame: () => void;
   onMainMenu: () => void;
@@ -45,6 +46,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
   clearedArrows = 0,
   totalArrows,
   artwork = null,
+  isNewBest = false,
   onNextLevel,
   onRetrySame,
   onMainMenu,
@@ -116,7 +118,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 {showTimer ? 'Time' : 'Arrows'}
               </div>
-              <div className="font-mono-tabular mt-1 text-lg font-semibold text-slate-900 dark:text-slate-100">
+              <div
+                className={`font-mono-tabular mt-1 text-lg font-semibold ${
+                  isNewBest
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-900 dark:text-slate-100'
+                }`}
+                title={isNewBest ? 'New Best Time!' : undefined}
+              >
                 {showTimer ? formatDuration(elapsedMs) : totalArrows}
               </div>
             </div>
