@@ -1,6 +1,26 @@
 import clevelandAccessionsJson from '../data/clevelandAccessions.json';
-import { DIFFICULTY_ORDER, generatePuzzle } from '../engine/puzzleGenerator';
-import { ArrowEntity, DifficultyId, PuzzleBoard } from '../types/game';
+import {
+  cacheGeneratedBoard,
+  DIFFICULTY_CONFIGS,
+  DIFFICULTY_ORDER,
+  generatePuzzle,
+  hasCachedGeneratedBoard,
+} from '../engine/puzzleGenerator';
+import { DifficultyId, PuzzleBoard } from '../types/game';
+import {
+  buildArtworkColorsFromPixels,
+  invertColor,
+  shiftColorForDarkCanvas,
+  shiftColorForLightCanvas,
+} from './artColorMath';
+import type { ArtPrefetchWorkerRequest, ArtPrefetchWorkerResponse } from './artPrefetchWorker';
+
+export {
+  buildArtworkColorsFromPixels,
+  invertColor,
+  shiftColorForDarkCanvas,
+  shiftColorForLightCanvas,
+};
 
 export type ArtProviderId = 'artic' | 'cleveland' | 'met';
 
@@ -106,13 +126,157 @@ const artworkDataCache = new Map<string, ArtworkPuzzleData>();
 const cachedPuzzleKeys = new Set<string>();
 const inFlightRequests = new Map<string, Promise<ArtworkPuzzleData>>();
 const inFlightPuzzleKeys = new Set<string>();
+const inFlightBoardPrefetches = new Map<string, Promise<PuzzleBoard | null>>();
 let prioritizedPuzzleKeys = new Set<string>();
 let persistedCacheLoaded = false;
 let hydrationCompleted = false;
 let persistedCacheEntries: CachedArtEntry[] = [];
 let hydrationPromise: Promise<void> | null = null;
 let idbAvailable = typeof indexedDB !== 'undefined';
+let persistQueue: Promise<void> = Promise.resolve();
 const TOUCH_THROTTLE_MS = 10_000;
+const ART_FETCH_TIMEOUT_MS = 12_000;
+const ART_IMAGE_TIMEOUT_MS = 15_000;
+const IDB_TIMEOUT_MS = 2_000;
+const activeForegroundPromises = new Set<Promise<unknown>>();
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+let prefetchWorker: Worker | null = null;
+let prefetchWorkerDisabled = false;
+let prefetchWorkerReqId = 0;
+const prefetchWorkerPending = new Map<
+  number,
+  { resolve: (res: ArtPrefetchWorkerResponse) => void; reject: (err: Error) => void }
+>();
+
+function getPrefetchWorker(): Worker | null {
+  if (prefetchWorkerDisabled || typeof Worker === 'undefined') return null;
+  if (prefetchWorker) return prefetchWorker;
+  try {
+    const worker = new Worker(new URL('./artPrefetchWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (event: MessageEvent<ArtPrefetchWorkerResponse>) => {
+      const data = event.data;
+      const pending = prefetchWorkerPending.get(data.id);
+      if (!pending) return;
+      prefetchWorkerPending.delete(data.id);
+      pending.resolve(data);
+    };
+    worker.onerror = () => {
+      prefetchWorkerDisabled = true;
+      for (const [, pending] of prefetchWorkerPending) {
+        pending.reject(new Error('Background art worker failed'));
+      }
+      prefetchWorkerPending.clear();
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore termination failure
+      }
+      prefetchWorker = null;
+    };
+    prefetchWorker = worker;
+    return worker;
+  } catch {
+    prefetchWorkerDisabled = true;
+    return null;
+  }
+}
+
+async function computeBackgroundBoardAndColors(
+  difficulty: DifficultyId,
+  level: number,
+  rgba: Uint8ClampedArray,
+  cols: number,
+  rows: number
+): Promise<{
+  board: PuzzleBoard;
+  cellColors: string[];
+  arrowColorsLight: Record<string, string>;
+  arrowColorsDark: Record<string, string>;
+}> {
+  const worker = getPrefetchWorker();
+  if (worker) {
+    try {
+      const id = ++prefetchWorkerReqId;
+      const copy = new Uint8ClampedArray(rgba);
+      const res = await new Promise<ArtPrefetchWorkerResponse>((resolve, reject) => {
+        prefetchWorkerPending.set(id, { resolve, reject });
+        const msg: ArtPrefetchWorkerRequest = {
+          id,
+          difficulty,
+          level,
+          rgbaBuffer: copy.buffer,
+          cols,
+          rows,
+        };
+        worker.postMessage(msg, [copy.buffer]);
+      });
+      if (res.ok && res.board && res.cellColors && res.arrowColorsLight && res.arrowColorsDark) {
+        cacheGeneratedBoard(res.board);
+        return {
+          board: res.board,
+          cellColors: res.cellColors,
+          arrowColorsLight: res.arrowColorsLight,
+          arrowColorsDark: res.arrowColorsDark,
+        };
+      }
+    } catch {
+      // Fall back to main-thread calculation if worker unavailable
+    }
+  }
+
+  await yieldToMain();
+  const board = generatePuzzle(difficulty, level);
+  await yieldToMain();
+  const colors = buildArtworkColorsFromPixels(rgba, board.arrows, cols, rows);
+  return {
+    board,
+    ...colors,
+  };
+}
+
+function enqueueCacheWrite(task: () => Promise<void>): Promise<void> {
+  const run = persistQueue.then(task, task);
+  persistQueue = run.catch(() => {});
+  return run;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = ART_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (callerSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      throw new Error(`Request timed out: ${url}`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
+}
 
 export function isSafeArtworkUrl(rawUrl: string | undefined | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
@@ -242,260 +406,6 @@ export function computeFullArtBounds(
   };
 }
 
-interface LabColor {
-  L: number;
-  a: number;
-  b: number;
-}
-
-function srgbToLinear(c: number): number {
-  const v = Math.max(0, Math.min(255, c)) / 255;
-  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-}
-
-function linearToSrgb(v: number): number {
-  const clamped = Math.max(0, Math.min(1, v));
-  const s = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-  return Math.round(s * 255);
-}
-
-function rgbToLab(r: number, g: number, b: number): LabColor {
-  const rl = srgbToLinear(r);
-  const gl = srgbToLinear(g);
-  const bl = srgbToLinear(b);
-  const x = (rl * 0.4124564 + gl * 0.3575761 + bl * 0.1804375) / 0.95047;
-  const y = rl * 0.2126729 + gl * 0.7151522 + bl * 0.0721750;
-  const z = (rl * 0.0193339 + gl * 0.1191920 + bl * 0.9503041) / 1.08883;
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const fx = f(x);
-  const fy = f(y);
-  const fz = f(z);
-  return {
-    L: 116 * fy - 16,
-    a: 500 * (fx - fy),
-    b: 200 * (fy - fz),
-  };
-}
-
-function labToRgb(lab: LabColor): [number, number, number] {
-  const fy = (lab.L + 16) / 116;
-  const fx = lab.a / 500 + fy;
-  const fz = fy - lab.b / 200;
-  const finv = (t: number) => (t * t * t > 0.008856 ? t * t * t : (t - 16 / 116) / 7.787);
-  const x = 0.95047 * finv(fx);
-  const y = 1.0 * finv(fy);
-  const z = 1.08883 * finv(fz);
-  return [
-    linearToSrgb(x * 3.2404542 - y * 1.5371385 - z * 0.4985314),
-    linearToSrgb(-x * 0.9692660 + y * 1.8760108 + z * 0.0415560),
-    linearToSrgb(x * 0.0556434 - y * 0.2040259 + z * 1.0572252),
-  ];
-}
-
-function labDistance(p: LabColor, q: LabColor): number {
-  return Math.hypot(p.L - q.L, p.a - q.a, p.b - q.b);
-}
-
-function labChroma(p: LabColor): number {
-  return Math.hypot(p.a, p.b);
-}
-
-const ARROW_CHROMA_BOOST = 1.28;
-const ARROW_CLUSTER_SIGMA = 12;
-
-function tuneLabForLightCanvas(lab: LabColor): string {
-  // Light canvas (#FFFFFF): gently pull highlights below L=74 and boost chroma slightly
-  // so thin arrow strokes preserve artwork hue and contrast against white background.
-  const targetL = lab.L > 74 ? 74 - (lab.L - 74) * 0.12 : lab.L * 0.91;
-  const [sr, sg, sb] = labToRgb({
-    L: Math.max(4, targetL),
-    a: lab.a * ARROW_CHROMA_BOOST,
-    b: lab.b * ARROW_CHROMA_BOOST,
-  });
-  return `rgb(${sr}, ${sg}, ${sb})`;
-}
-
-function tuneLabForDarkCanvas(lab: LabColor): string {
-  // Dark canvas (#0F172A): lift deep shadows above L=25 and boost chroma slightly
-  // so thin arrow strokes retain color against dark slate.
-  const targetL = lab.L < 27 ? 27 + (27 - lab.L) * 0.12 : 11 + (lab.L - 11) * 0.93;
-  const [sr, sg, sb] = labToRgb({
-    L: Math.min(97, Math.max(25, targetL)),
-    a: lab.a * ARROW_CHROMA_BOOST,
-    b: lab.b * ARROW_CHROMA_BOOST,
-  });
-  return `rgb(${sr}, ${sg}, ${sb})`;
-}
-
-export function shiftColorForLightCanvas(r: number, g: number, b: number): string {
-  return tuneLabForLightCanvas(rgbToLab(r, g, b));
-}
-
-export function shiftColorForDarkCanvas(r: number, g: number, b: number): string {
-  return tuneLabForDarkCanvas(rgbToLab(r, g, b));
-}
-
-export function invertColor(color: string): string {
-  if (color.startsWith('#')) {
-    const hex = color.slice(1);
-    if (hex.length === 3) {
-      const r = 255 - parseInt(hex[0] + hex[0], 16);
-      const g = 255 - parseInt(hex[1] + hex[1], 16);
-      const b = 255 - parseInt(hex[2] + hex[2], 16);
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-    if (hex.length >= 6) {
-      const r = 255 - parseInt(hex.slice(0, 2), 16);
-      const g = 255 - parseInt(hex.slice(2, 4), 16);
-      const b = 255 - parseInt(hex.slice(4, 6), 16);
-      return `rgb(${r}, ${g}, ${b})`;
-    }
-  }
-  const match = color.match(/\d+/g);
-  if (match && match.length >= 3) {
-    const r = 255 - Math.min(255, Math.max(0, parseInt(match[0], 10)));
-    const g = 255 - Math.min(255, Math.max(0, parseInt(match[1], 10)));
-    const b = 255 - Math.min(255, Math.max(0, parseInt(match[2], 10)));
-    return `rgb(${r}, ${g}, ${b})`;
-  }
-  return '#10B981';
-}
-
-export function buildArtworkColorsFromPixels(
-  rgba: Uint8ClampedArray,
-  arrows: ArrowEntity[],
-  cols: number,
-  rows: number
-): {
-  cellColors: string[];
-  arrowColorsLight: Record<string, string>;
-  arrowColorsDark: Record<string, string>;
-} {
-  const total = cols * rows;
-  const cellColors = new Array<string>(total);
-  const labs = new Array<LabColor>(total);
-  let sumL = 0;
-  let sumA = 0;
-  let sumB = 0;
-
-  for (let i = 0; i < total; i++) {
-    const off = i * 4;
-    const r = rgba[off] ?? 240;
-    const g = rgba[off + 1] ?? 240;
-    const b = rgba[off + 2] ?? 240;
-    cellColors[i] = `rgb(${r}, ${g}, ${b})`;
-    const lab = rgbToLab(r, g, b);
-    labs[i] = lab;
-    sumL += lab.L;
-    sumA += lab.a;
-    sumB += lab.b;
-  }
-
-  const safeTotal = Math.max(1, total);
-  const globalMeanLab: LabColor = {
-    L: sumL / safeTotal,
-    a: sumA / safeTotal,
-    b: sumB / safeTotal,
-  };
-
-  // Mild 3x3 Gaussian spatial fuzz in CIELAB to suppress 1-pixel speckles before scoring salience
-  const fuzzedLabs = new Array<LabColor>(total);
-  const kernel3 = [
-    [1, 2, 1],
-    [2, 4, 2],
-    [1, 2, 1],
-  ];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      let wSum = 0;
-      let accL = 0;
-      let accA = 0;
-      let accB = 0;
-      for (let dr = -1; dr <= 1; dr++) {
-        for (let dc = -1; dc <= 1; dc++) {
-          const nr = Math.min(rows - 1, Math.max(0, r + dr));
-          const nc = Math.min(cols - 1, Math.max(0, c + dc));
-          const w = kernel3[dr + 1][dc + 1];
-          const lab = labs[nr * cols + nc];
-          wSum += w;
-          accL += lab.L * w;
-          accA += lab.a * w;
-          accB += lab.b * w;
-        }
-      }
-      fuzzedLabs[r * cols + c] = {
-        L: accL / wSum,
-        a: accA / wSum,
-        b: accB / wSum,
-      };
-    }
-  }
-
-  const arrowColorsLight: Record<string, string> = {};
-  const arrowColorsDark: Record<string, string> = {};
-  const twoSigmaSq = 2 * ARROW_CLUSTER_SIGMA * ARROW_CLUSTER_SIGMA;
-
-  for (const arrow of arrows) {
-    const idxs: number[] = [];
-    for (const cell of arrow.cells) {
-      if (cell.c < 0 || cell.c >= cols || cell.r < 0 || cell.r >= rows) continue;
-      idxs.push(cell.r * cols + cell.c);
-    }
-
-    if (idxs.length === 0) {
-      const fallback = rgbToLab(128, 128, 128);
-      arrowColorsLight[arrow.id] = tuneLabForLightCanvas(fallback);
-      arrowColorsDark[arrow.id] = tuneLabForDarkCanvas(fallback);
-      continue;
-    }
-
-    // Pick the arrow's most distinctive/salient anchor cell relative to the global image average
-    let anchorIdx = idxs[0];
-    let bestScore = -1;
-    for (const idx of idxs) {
-      const fuzzedDist = labDistance(fuzzedLabs[idx], globalMeanLab);
-      const rawDist = labDistance(labs[idx], globalMeanLab);
-      const chroma = labChroma(labs[idx]);
-      const score = fuzzedDist * 0.65 + rawDist * 0.35 + chroma * 0.2;
-      if (score > bestScore) {
-        bestScore = score;
-        anchorIdx = idx;
-      }
-    }
-
-    // Tight bilateral blend around the anchor pixel so matching neighbors smooth cleanly
-    // while distinct edges and focal accents stay crisp instead of muddying together
-    const anchorLab = labs[anchorIdx];
-    let wSum = 0;
-    let L = 0;
-    let a = 0;
-    let b = 0;
-    for (const idx of idxs) {
-      const d = labDistance(labs[idx], anchorLab);
-      const w = Math.exp(-(d * d) / twoSigmaSq);
-      wSum += w;
-      L += labs[idx].L * w;
-      a += labs[idx].a * w;
-      b += labs[idx].b * w;
-    }
-
-    const blendedLab: LabColor = {
-      L: L / wSum,
-      a: a / wSum,
-      b: b / wSum,
-    };
-
-    arrowColorsLight[arrow.id] = tuneLabForLightCanvas(blendedLab);
-    arrowColorsDark[arrow.id] = tuneLabForDarkCanvas(blendedLab);
-  }
-
-  return {
-    cellColors,
-    arrowColorsLight,
-    arrowColorsDark,
-  };
-}
-
 export const PIXEL_FADE_DURATION_MS = 260;
 
 export function computeMosaicPixelDelayMs(cellIndex: number, cellCount: number): number {
@@ -579,10 +489,13 @@ function buildMetDeptSearchUrl(departmentId: 1 | 11, offset: number): string {
   return `https://collectionapi.metmuseum.org/public/collection/v1.1/search?${params.toString()}`;
 }
 
-function withCorsQuery(rawUrl: string): string {
+function withCorsQuery(rawUrl: string, cacheBust = false): string {
   try {
     const parsed = new URL(rawUrl);
-    if (!parsed.searchParams.has('cors')) {
+    if (cacheBust) {
+      const token = `${Date.now().toString(36)}_${Math.floor(Math.random() * 1e6).toString(36)}`;
+      parsed.searchParams.set('cors', token);
+    } else if (!parsed.searchParams.has('cors')) {
       parsed.searchParams.set('cors', '1');
     }
     return parsed.toString();
@@ -698,7 +611,7 @@ async function fetchMetDeptTotals(signal?: AbortSignal): Promise<MetDeptTotals> 
   const existing = getSavedMetDeptTotals();
   if (existing) return existing;
 
-  const r1 = await fetch(buildMetDeptSearchUrl(1, 0), { signal });
+  const r1 = await fetchWithTimeout(buildMetDeptSearchUrl(1, 0), signal);
   if (!r1.ok) {
     throw new Error(`Met dept 1 count failed (${r1.status})`);
   }
@@ -724,7 +637,7 @@ async function fetchMetDeptTotals(signal?: AbortSignal): Promise<MetDeptTotals> 
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 
-  const r11 = await fetch(buildMetDeptSearchUrl(11, 0), { signal });
+  const r11 = await fetchWithTimeout(buildMetDeptSearchUrl(11, 0), signal);
   if (!r11.ok) {
     throw new Error(`Met dept 11 count failed (${r11.status})`);
   }
@@ -758,7 +671,7 @@ async function fetchTotalForProvider(
   }
 
   if (provider === 'artic') {
-    const res = await fetch(buildArticSearchUrl(1), { signal });
+    const res = await fetchWithTimeout(buildArticSearchUrl(1), signal);
     if (!res.ok) {
       throw new Error(`Artic count request failed (${res.status})`);
     }
@@ -847,7 +760,7 @@ async function fetchRecordAtIndex(
       page = reversePage <= 1000 ? reversePage : ((reversePage - 1) % 1000) + 1;
     }
 
-    const res = await fetch(buildArticSearchUrl(page, sortOrder), { signal });
+    const res = await fetchWithTimeout(buildArticSearchUrl(page, sortOrder), signal);
     if (!res.ok) {
       throw new Error(`Artic search failed (${res.status})`);
     }
@@ -890,7 +803,7 @@ async function fetchRecordAtIndex(
       dateDisplay: meta.dateDisplay,
       artworkUrl: meta.artworkUrl,
       imageUrl: webUrl,
-      corsCandidateUrls: [webUrl, withCorsQuery(webUrl)],
+      corsCandidateUrls: [webUrl],
     };
   }
 
@@ -900,7 +813,7 @@ async function fetchRecordAtIndex(
   const dept: 1 | 11 = safeIdx < totals.dept1Total ? 1 : 11;
   const offset = dept === 1 ? safeIdx : safeIdx - totals.dept1Total;
 
-  const searchRes = await fetch(buildMetDeptSearchUrl(dept, offset), { signal });
+  const searchRes = await fetchWithTimeout(buildMetDeptSearchUrl(dept, offset), signal);
   if (!searchRes.ok) {
     if (searchRes.status === 404 || searchRes.status === 400) return null;
     throw new Error(`Met search failed (${searchRes.status})`);
@@ -909,9 +822,9 @@ async function fetchRecordAtIndex(
   const objectID = searchJson.objectIDs?.[0];
   if (typeof objectID !== 'number' || !Number.isFinite(objectID)) return null;
 
-  const objRes = await fetch(
+  const objRes = await fetchWithTimeout(
     `https://collectionapi.metmuseum.org/public/collection/v1/objects/${objectID}`,
-    { signal }
+    signal
   );
   if (!objRes.ok) {
     if (objRes.status === 404) return null;
@@ -934,11 +847,15 @@ async function fetchRecordAtIndex(
     dateDisplay: obj.objectDate?.trim() || '',
     artworkUrl,
     imageUrl: screenImageUrl,
-    corsCandidateUrls: [withCorsQuery(screenImageUrl), screenImageUrl],
+    corsCandidateUrls: [withCorsQuery(screenImageUrl, true), screenImageUrl],
   };
 }
 
-function loadCorsImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement> {
+function loadCorsImage(
+  url: string,
+  signal?: AbortSignal,
+  timeoutMs = ART_IMAGE_TIMEOUT_MS
+): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DOMException('Aborted', 'AbortError'));
@@ -949,7 +866,24 @@ function loadCorsImage(url: string, signal?: AbortSignal): Promise<HTMLImageElem
     img.crossOrigin = 'anonymous';
     img.decoding = 'async';
 
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = '';
+      reject(new Error(`Image load timed out: ${url}`));
+    }, timeoutMs);
+
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       img.src = '';
       reject(new DOMException('Aborted', 'AbortError'));
     };
@@ -957,12 +891,16 @@ function loadCorsImage(url: string, signal?: AbortSignal): Promise<HTMLImageElem
     signal?.addEventListener('abort', onAbort, { once: true });
 
     img.onload = () => {
-      signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve(img);
     };
 
     img.onerror = () => {
-      signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(new Error(`Failed to load image: ${url}`));
     };
 
@@ -1128,6 +1066,28 @@ function openArtDatabase(): Promise<IDBDatabase | null> {
   }
 
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (db: IDBDatabase | null, available: boolean) => {
+      if (settled) {
+        if (db) {
+          try {
+            db.close();
+          } catch {
+            // Ignore late close errors
+          }
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      idbAvailable = available;
+      resolve(db);
+    };
+
+    const timer = setTimeout(() => {
+      finish(null, false);
+    }, IDB_TIMEOUT_MS);
+
     try {
       const req = indexedDB.open(ART_DB_NAME, ART_DB_VERSION);
       req.onupgradeneeded = (event) => {
@@ -1139,25 +1099,31 @@ function openArtDatabase(): Promise<IDBDatabase | null> {
         }
       };
       req.onsuccess = () => {
-        idbAvailable = true;
-        resolve(req.result);
+        finish(req.result, true);
       };
       req.onerror = () => {
-        idbAvailable = false;
-        resolve(null);
+        finish(null, false);
       };
       req.onblocked = () => {
-        resolve(null);
+        finish(null, idbAvailable);
       };
     } catch {
-      idbAvailable = false;
-      resolve(null);
+      finish(null, false);
     }
   });
 }
 
 function readAllEntriesFromIdb(db: IDBDatabase): Promise<CachedArtEntry[]> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (rows: CachedArtEntry[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(rows);
+    };
+    const timer = setTimeout(() => finish([]), IDB_TIMEOUT_MS);
+
     try {
       const tx = db.transaction(ART_DB_STORE, 'readonly');
       const store = tx.objectStore(ART_DB_STORE);
@@ -1178,17 +1144,28 @@ function readAllEntriesFromIdb(db: IDBDatabase): Promise<CachedArtEntry[]> {
             valid.push(item as CachedArtEntry);
           }
         }
-        resolve(valid);
+        finish(valid);
       };
-      req.onerror = () => resolve([]);
+      req.onerror = () => finish([]);
+      tx.onerror = () => finish([]);
+      tx.onabort = () => finish([]);
     } catch {
-      resolve([]);
+      finish([]);
     }
   });
 }
 
 function syncEntriesToIdb(db: IDBDatabase, entries: CachedArtEntry[]): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), IDB_TIMEOUT_MS);
+
     try {
       const tx = db.transaction(ART_DB_STORE, 'readwrite');
       const store = tx.objectStore(ART_DB_STORE);
@@ -1205,25 +1182,34 @@ function syncEntriesToIdb(db: IDBDatabase, entries: CachedArtEntry[]): Promise<b
           store.put(entry);
         }
       };
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      tx.oncomplete = () => finish(true);
+      tx.onerror = () => finish(false);
+      tx.onabort = () => finish(false);
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }
 
 function putSingleEntryToIdb(db: IDBDatabase, entry: CachedArtEntry): Promise<boolean> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), IDB_TIMEOUT_MS);
+
     try {
       const tx = db.transaction(ART_DB_STORE, 'readwrite');
       tx.objectStore(ART_DB_STORE).put(entry);
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      tx.oncomplete = () => finish(true);
+      tx.onerror = () => finish(false);
+      tx.onabort = () => finish(false);
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }
@@ -1234,14 +1220,15 @@ export function syncInProgressArtPriority(puzzleKeys: Iterable<string>): void {
   if (hydrationCompleted && persistedCacheEntries.length <= MAX_CACHED_ART_COUNT) {
     return;
   }
-  void hydratePersistedArtCache().then(() => {
+  void enqueueCacheWrite(async () => {
+    await hydratePersistedArtCache();
     if (persistedCacheEntries.length > MAX_CACHED_ART_COUNT) {
       const pruned = pruneArtCacheEntries(
         persistedCacheEntries,
         getInProgressKeysFromStorage(),
         MAX_CACHED_ART_COUNT
       );
-      void persistArtEntries(pruned);
+      await persistArtEntriesLocked(pruned);
     }
   });
 }
@@ -1356,7 +1343,7 @@ export function hydratePersistedArtCache(): Promise<void> {
   return hydrationPromise;
 }
 
-async function persistArtEntries(entries: CachedArtEntry[]): Promise<void> {
+async function persistArtEntriesLocked(entries: CachedArtEntry[]): Promise<void> {
   const priorityKeys = getInProgressKeysFromStorage();
   let candidate = pruneArtCacheEntries(entries, priorityKeys, MAX_CACHED_ART_COUNT);
 
@@ -1406,21 +1393,27 @@ async function saveArtToPersistentCache(
   puzzleKey: string,
   data: ArtworkPuzzleData
 ): Promise<void> {
-  await hydratePersistedArtCache();
-  const current = persistedCacheEntries;
-  const next: CachedArtEntry[] = [
-    ...current.filter((e) => e.cacheKey !== cacheKey),
-    {
-      cacheKey,
-      puzzleKey,
-      lastAccessedAt: Date.now(),
-      data,
-    },
-  ];
-  await persistArtEntries(next);
+  // Immediately expose in memory so synchronous cache hits work without waiting for IDB commit
+  artworkDataCache.set(cacheKey, data);
+  cachedPuzzleKeys.add(puzzleKey);
+
+  await enqueueCacheWrite(async () => {
+    await hydratePersistedArtCache();
+    const current = persistedCacheEntries;
+    const next: CachedArtEntry[] = [
+      ...current.filter((e) => e.cacheKey !== cacheKey),
+      {
+        cacheKey,
+        puzzleKey,
+        lastAccessedAt: Date.now(),
+        data,
+      },
+    ];
+    await persistArtEntriesLocked(next);
+  });
 }
 
-async function persistSingleTouchedEntry(
+async function persistSingleTouchedEntryLocked(
   updatedEntry: CachedArtEntry,
   allEntries: CachedArtEntry[]
 ): Promise<void> {
@@ -1435,7 +1428,7 @@ async function persistSingleTouchedEntry(
       }
     }
   }
-  await persistArtEntries(allEntries);
+  await persistArtEntriesLocked(allEntries);
 }
 
 function touchPersistedEntry(cacheKey: string): void {
@@ -1451,7 +1444,7 @@ function touchPersistedEntry(cacheKey: string): void {
   updated[idx] = updatedEntry;
   persistedCacheEntries = updated;
   writeLightweightIndex(updated);
-  void persistSingleTouchedEntry(updatedEntry, updated);
+  void enqueueCacheWrite(() => persistSingleTouchedEntryLocked(updatedEntry, updated));
 }
 
 function encodeImageDataUrl(img: HTMLImageElement): string | undefined {
@@ -1478,100 +1471,155 @@ function encodeImageDataUrl(img: HTMLImageElement): string | undefined {
   }
 }
 
+async function fetchAndProcessPuzzleArtwork(
+  difficulty: DifficultyId,
+  level: number,
+  cols: number,
+  rows: number,
+  cacheKey: string,
+  puzzleKey: string,
+  signal: AbortSignal | undefined,
+  knownBoard: PuzzleBoard | null
+): Promise<ArtworkPuzzleData> {
+  const seedKey = `${difficulty}:level:${level}`;
+  const { provider, providerIndex, imageSeed } = selectProviderFromSeed(seedKey);
+
+  let lastError: unknown = null;
+  for (let providerOffset = 0; providerOffset < ART_PROVIDERS.length; providerOffset++) {
+    const currentProvider = ART_PROVIDERS[(providerIndex + providerOffset) % ART_PROVIDERS.length];
+    try {
+      const total = await fetchTotalForProvider(currentProvider, signal);
+      const startIndex = imageSeed % total;
+      const maxAttempts =
+        currentProvider === 'cleveland'
+          ? 1
+          : currentProvider === 'met'
+            ? Math.min(6, total)
+            : Math.min(12, total);
+      const stride = total <= 139 ? 1 : total % 137 === 0 ? 139 : 137;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const candidateIndex = (startIndex + attempt * stride) % total;
+        const record = await fetchRecordAtIndex(currentProvider, candidateIndex, signal, total);
+        if (!record) continue;
+
+        for (const candidateImgUrl of record.corsCandidateUrls) {
+          try {
+            const img = await loadCorsImage(candidateImgUrl, signal);
+            if (!knownBoard) {
+              await yieldToMain();
+            }
+            const rgba = sampleImageToGridPixels(img, cols, rows);
+
+            let cellColors: string[];
+            let arrowColorsLight: Record<string, string>;
+            let arrowColorsDark: Record<string, string>;
+
+            if (knownBoard) {
+              const colors = buildArtworkColorsFromPixels(rgba, knownBoard.arrows, cols, rows);
+              cellColors = colors.cellColors;
+              arrowColorsLight = colors.arrowColorsLight;
+              arrowColorsDark = colors.arrowColorsDark;
+            } else {
+              const computed = await computeBackgroundBoardAndColors(difficulty, level, rgba, cols, rows);
+              cellColors = computed.cellColors;
+              arrowColorsLight = computed.arrowColorsLight;
+              arrowColorsDark = computed.arrowColorsDark;
+            }
+
+            const naturalW = img.naturalWidth || img.width || cols;
+            const naturalH = img.naturalHeight || img.height || rows;
+            const imageAspect = Math.max(0.05, naturalW / Math.max(1, naturalH));
+            if (!knownBoard) {
+              await yieldToMain();
+            }
+            const imageDataUrl = encodeImageDataUrl(img);
+
+            const result: ArtworkPuzzleData = {
+              id: record.id,
+              provider: record.provider,
+              imageId: record.imageId,
+              title: record.title,
+              artistDisplay: record.artistDisplay,
+              dateDisplay: record.dateDisplay,
+              artworkUrl: record.artworkUrl,
+              imageUrl: record.imageUrl,
+              imageDataUrl,
+              imageAspect,
+              cols,
+              rows,
+              cellColors,
+              arrowColorsLight,
+              arrowColorsDark,
+            };
+            await saveArtToPersistentCache(cacheKey, puzzleKey, result);
+            return result;
+          } catch (err) {
+            if (signal?.aborted && err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            lastError = err;
+          }
+        }
+      }
+    } catch (err) {
+      if (signal?.aborted && err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      lastError = err;
+      if (providerOffset === 0 && currentProvider === provider) {
+        // Fall through to next provider only if primary fails completely
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Unable to load artwork image');
+}
+
 export async function loadPuzzleArtwork(
   board: PuzzleBoard,
   signal?: AbortSignal
 ): Promise<ArtworkPuzzleData> {
-  await hydratePersistedArtCache();
-  const cacheKey = `${board.id}:${board.cols}x${board.rows}`;
-  const puzzleKey = `${board.difficulty}:${board.level}`;
-  const cached = getCachedPuzzleArtwork(board);
-  if (cached) return cached;
+  let trackedPromise: Promise<ArtworkPuzzleData> | null = null;
+  const runPromise = (async (): Promise<ArtworkPuzzleData> => {
+    await hydratePersistedArtCache();
+    const cacheKey = `${board.id}:${board.cols}x${board.rows}`;
+    const puzzleKey = `${board.difficulty}:${board.level}`;
+    const cached = getCachedPuzzleArtwork(board);
+    if (cached) return cached;
 
-  const existingPromise = inFlightRequests.get(cacheKey);
-  if (existingPromise) return existingPromise;
+    const existingPromise = inFlightRequests.get(cacheKey);
+    if (existingPromise) return existingPromise;
 
-  const promise = (async (): Promise<ArtworkPuzzleData> => {
-    const seedKey = `${board.difficulty}:level:${board.level}`;
-    const { provider, providerIndex, imageSeed } = selectProviderFromSeed(seedKey);
+    const workPromise = fetchAndProcessPuzzleArtwork(
+      board.difficulty,
+      board.level,
+      board.cols,
+      board.rows,
+      cacheKey,
+      puzzleKey,
+      signal,
+      board
+    );
 
-    let lastError: unknown = null;
-    for (let providerOffset = 0; providerOffset < ART_PROVIDERS.length; providerOffset++) {
-      const currentProvider = ART_PROVIDERS[(providerIndex + providerOffset) % ART_PROVIDERS.length];
-      try {
-        const total = await fetchTotalForProvider(currentProvider, signal);
-        const startIndex = imageSeed % total;
-        const maxAttempts =
-          currentProvider === 'cleveland'
-            ? Math.min(2, total)
-            : Math.min(12, total);
-        const stride = total <= 139 ? 1 : total % 137 === 0 ? 139 : 137;
-
-        for (let attempt = 0; attempt < maxAttempts; attempt++) {
-          const candidateIndex = (startIndex + attempt * stride) % total;
-          const record = await fetchRecordAtIndex(currentProvider, candidateIndex, signal, total);
-          if (!record) continue;
-
-          for (const candidateImgUrl of record.corsCandidateUrls) {
-            try {
-              const img = await loadCorsImage(candidateImgUrl, signal);
-              const rgba = sampleImageToGridPixels(img, board.cols, board.rows);
-              const { cellColors, arrowColorsLight, arrowColorsDark } = buildArtworkColorsFromPixels(
-                rgba,
-                board.arrows,
-                board.cols,
-                board.rows
-              );
-
-              const naturalW = img.naturalWidth || img.width || board.cols;
-              const naturalH = img.naturalHeight || img.height || board.rows;
-              const imageAspect = Math.max(0.05, naturalW / Math.max(1, naturalH));
-              const imageDataUrl = encodeImageDataUrl(img);
-
-              const result: ArtworkPuzzleData = {
-                id: record.id,
-                provider: record.provider,
-                imageId: record.imageId,
-                title: record.title,
-                artistDisplay: record.artistDisplay,
-                dateDisplay: record.dateDisplay,
-                artworkUrl: record.artworkUrl,
-                imageUrl: record.imageUrl,
-                imageDataUrl,
-                imageAspect,
-                cols: board.cols,
-                rows: board.rows,
-                cellColors,
-                arrowColorsLight,
-                arrowColorsDark,
-              };
-              await saveArtToPersistentCache(cacheKey, puzzleKey, result);
-              return result;
-            } catch (err) {
-              if (err instanceof DOMException && err.name === 'AbortError') throw err;
-              lastError = err;
-            }
-          }
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') throw err;
-        lastError = err;
-        if (providerOffset === 0 && currentProvider === provider) {
-          // Fall through to next provider only if primary fails completely
-        }
-      }
+    inFlightRequests.set(cacheKey, workPromise);
+    inFlightPuzzleKeys.add(puzzleKey);
+    try {
+      return await workPromise;
+    } finally {
+      inFlightRequests.delete(cacheKey);
+      inFlightPuzzleKeys.delete(puzzleKey);
     }
-
-    throw lastError instanceof Error ? lastError : new Error('Unable to load artwork image');
   })();
 
-  inFlightRequests.set(cacheKey, promise);
-  inFlightPuzzleKeys.add(puzzleKey);
+  trackedPromise = runPromise;
+  activeForegroundPromises.add(trackedPromise);
   try {
-    return await promise;
+    return await trackedPromise;
   } finally {
-    inFlightRequests.delete(cacheKey);
-    inFlightPuzzleKeys.delete(puzzleKey);
+    if (trackedPromise) {
+      activeForegroundPromises.delete(trackedPromise);
+    }
   }
 }
 
@@ -1643,6 +1691,10 @@ export function listUncachedDifficultyLevels(
   return missing;
 }
 
+export function isArtCacheHydrated(): boolean {
+  return hydrationCompleted;
+}
+
 export async function prefetchPuzzleArtwork(difficulty: DifficultyId, level: number): Promise<void> {
   if (typeof window === 'undefined' || level < 1) return;
   await hydratePersistedArtCache();
@@ -1651,63 +1703,224 @@ export async function prefetchPuzzleArtwork(difficulty: DifficultyId, level: num
   if (hasCachedPuzzleArtwork(difficulty, safeLevel) || inFlightPuzzleKeys.has(puzzleKey)) {
     return;
   }
-  const board = generatePuzzle(difficulty, safeLevel);
-  const cacheKey = `${board.id}:${board.cols}x${board.rows}`;
-  if (getCachedPuzzleArtwork(board) || inFlightRequests.has(cacheKey)) {
+
+  const cfg = DIFFICULTY_CONFIGS[difficulty];
+  const cacheKey = `${difficulty}-level-${safeLevel}:${cfg.cols}x${cfg.rows}`;
+  if (artworkDataCache.has(cacheKey) || inFlightRequests.has(cacheKey)) {
     return;
   }
+
+  const workPromise = fetchAndProcessPuzzleArtwork(
+    difficulty,
+    safeLevel,
+    cfg.cols,
+    cfg.rows,
+    cacheKey,
+    puzzleKey,
+    undefined,
+    null
+  );
+
+  inFlightRequests.set(cacheKey, workPromise);
+  inFlightPuzzleKeys.add(puzzleKey);
   try {
-    await loadPuzzleArtwork(board);
+    await workPromise;
   } catch {
     // Silent background prefetch
+  } finally {
+    inFlightRequests.delete(cacheKey);
+    inFlightPuzzleKeys.delete(puzzleKey);
   }
 }
 
 let activeSweepToken = 0;
+let activeSweepTargetsKey: string | null = null;
+let activeSweepPromise: Promise<void> | null = null;
+const PREFETCH_CONCURRENCY = 1;
 
 /**
  * Hydrates durable storage (IndexedDB + index), cheaply sweeps the cache for the current level
- * of every difficulty (zero API requests when cached), and fetches/caches any missing entries.
+ * of every difficulty (zero API requests when cached), and fetches/caches any missing entries
+ * sequentially on a background worker thread once any active foreground artwork request settles.
  */
 export function prefetchCurrentLevelsArt(
   levelsByDifficulty: Partial<Record<DifficultyId, number>>,
   activeDifficulty?: DifficultyId
-): void {
-  if (typeof window === 'undefined') return;
+): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+
+  const targetsKey = `${activeDifficulty ?? ''}|${DIFFICULTY_ORDER.map(
+    (d) => `${d}:${Math.max(1, Math.floor(levelsByDifficulty[d] ?? 1))}`
+  ).join(',')}`;
+  if (activeSweepPromise && activeSweepTargetsKey === targetsKey) {
+    return activeSweepPromise;
+  }
+
   const token = ++activeSweepToken;
-  (async () => {
-    await hydratePersistedArtCache();
-    if (token !== activeSweepToken) return;
+  activeSweepTargetsKey = targetsKey;
 
-    const missing = listUncachedDifficultyLevels(levelsByDifficulty);
-    if (missing.length === 0) return;
-
-    if (activeDifficulty) {
-      missing.sort((a, b) => {
-        if (a.difficulty === activeDifficulty) return -1;
-        if (b.difficulty === activeDifficulty) return 1;
-        return 0;
-      });
-    }
-
-    for (const item of missing) {
+  const sweepPromise = (async () => {
+    try {
+      await hydratePersistedArtCache();
       if (token !== activeSweepToken) return;
-      await prefetchPuzzleArtwork(item.difficulty, item.level);
+
+      const missing = listUncachedDifficultyLevels(levelsByDifficulty);
+      if (missing.length === 0) return;
+
+      if (activeDifficulty) {
+        missing.sort((a, b) => {
+          if (a.difficulty === activeDifficulty) return -1;
+          if (b.difficulty === activeDifficulty) return 1;
+          return 0;
+        });
+      }
+
+      let cursor = 0;
+      const workerCount = Math.min(PREFETCH_CONCURRENCY, missing.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (token === activeSweepToken) {
+          while (token === activeSweepToken && activeForegroundPromises.size > 0) {
+            await Promise.allSettled(Array.from(activeForegroundPromises));
+          }
+          if (token !== activeSweepToken) return;
+
+          const idx = cursor++;
+          if (idx >= missing.length) return;
+          const item = missing[idx];
+          await prefetchPuzzleArtwork(item.difficulty, item.level);
+          if (token === activeSweepToken && idx + 1 < missing.length) {
+            await yieldToMain();
+          }
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      if (token === activeSweepToken) {
+        activeSweepPromise = null;
+        activeSweepTargetsKey = null;
+      }
     }
   })().catch(() => {
     // Silent background sweep
+  });
+
+  activeSweepPromise = sweepPromise;
+  return sweepPromise;
+}
+
+/**
+ * Generates and caches a single PuzzleBoard off the main thread in the background Web Worker.
+ * Never touches the main thread if Worker support is unavailable, preventing foreground hitches.
+ */
+export function prefetchPuzzleBoardInWorker(
+  difficulty: DifficultyId,
+  level: number
+): Promise<PuzzleBoard | null> {
+  if (typeof window === 'undefined' || level < 1) return Promise.resolve(null);
+  const safeLevel = Math.max(1, Math.floor(level));
+  if (hasCachedGeneratedBoard(difficulty, safeLevel)) return Promise.resolve(null);
+
+  const key = `${difficulty}:${safeLevel}`;
+  const existing = inFlightBoardPrefetches.get(key);
+  if (existing) return existing;
+
+  const workPromise = (async (): Promise<PuzzleBoard | null> => {
+    try {
+      while (activeForegroundPromises.size > 0) {
+        await Promise.allSettled(Array.from(activeForegroundPromises));
+      }
+      if (hasCachedGeneratedBoard(difficulty, safeLevel)) return null;
+
+      const worker = getPrefetchWorker();
+      if (!worker) return null;
+
+      const id = ++prefetchWorkerReqId;
+      const res = await new Promise<ArtPrefetchWorkerResponse>((resolve, reject) => {
+        prefetchWorkerPending.set(id, { resolve, reject });
+        const msg: ArtPrefetchWorkerRequest = {
+          id,
+          type: 'puzzle',
+          difficulty,
+          level: safeLevel,
+        };
+        worker.postMessage(msg);
+      });
+      if (res.ok && res.board) {
+        cacheGeneratedBoard(res.board);
+        return res.board;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightBoardPrefetches.delete(key);
+    }
+  })();
+
+  inFlightBoardPrefetches.set(key, workPromise);
+  return workPromise;
+}
+
+let activeBoardWarmToken = 0;
+
+/**
+ * Predictively warms the next-level and alternate-difficulty boards on a background Web Worker
+ * during browser idle periods, yielding cleanly without busy-waiting.
+ */
+export function prefetchUpcomingBoards(
+  targets: ReadonlyArray<{ difficulty: DifficultyId; level: number }>
+): Promise<void> {
+  if (typeof window === 'undefined' || targets.length === 0) return Promise.resolve();
+
+  const seen = new Set<string>();
+  const pendingTargets: Array<{ difficulty: DifficultyId; level: number }> = [];
+  for (const t of targets) {
+    const safeLevel = Math.max(1, Math.floor(t.level));
+    const key = `${t.difficulty}:${safeLevel}`;
+    if (seen.has(key) || hasCachedGeneratedBoard(t.difficulty, safeLevel)) continue;
+    seen.add(key);
+    pendingTargets.push({ difficulty: t.difficulty, level: safeLevel });
+  }
+  if (pendingTargets.length === 0) return Promise.resolve();
+
+  const token = ++activeBoardWarmToken;
+  return (async () => {
+    for (let i = 0; i < pendingTargets.length; i++) {
+      if (token !== activeBoardWarmToken) return;
+      const item = pendingTargets[i];
+      await prefetchPuzzleBoardInWorker(item.difficulty, item.level);
+      if (token === activeBoardWarmToken && i + 1 < pendingTargets.length) {
+        await yieldToMain();
+      }
+    }
+  })().catch(() => {
+    // Silent predictive warm
   });
 }
 
 // Reset internal cache flags cleanly for automated test isolation
 export function resetArtCacheStateForTest(): void {
+  activeSweepToken += 1;
+  activeBoardWarmToken += 1;
+  activeSweepTargetsKey = null;
+  activeSweepPromise = null;
+  activeForegroundPromises.clear();
   persistedCacheLoaded = false;
   hydrationCompleted = false;
   persistedCacheEntries = [];
   hydrationPromise = null;
+  persistQueue = Promise.resolve();
   idbAvailable = typeof indexedDB !== 'undefined';
   artworkDataCache.clear();
   cachedPuzzleKeys.clear();
+  inFlightRequests.clear();
+  inFlightPuzzleKeys.clear();
+  inFlightBoardPrefetches.clear();
+  prioritizedPuzzleKeys = new Set();
+  cachedMetDeptTotals = null;
+  delete cachedProviderTotals.artic;
+  delete cachedProviderTotals.cleveland;
+  delete cachedProviderTotals.met;
 }
 
 export async function saveCachedEntryForTest(entry: CachedArtEntry): Promise<void> {

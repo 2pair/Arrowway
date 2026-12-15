@@ -1,15 +1,16 @@
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Layers, Palette, Play, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   ARROW_INK_COLOR,
   getBoardArrowGeometry,
   getBoardViewBox,
-  getCellCenter,
+  getGridLayout,
   RestSlice,
 } from '../engine/geometry';
 import { DIFFICULTY_CONFIGS } from '../engine/puzzleGenerator';
 import { ActivePuzzleSave, DifficultyId, DifficultyStats, PuzzleBoard } from '../types/game';
 import { ArtworkPuzzleData } from '../utils/artMode';
+import { drawMosaicCellsToCanvas, MosaicCellDrawEntry } from '../utils/mosaicCanvas';
 import { formatDuration } from './GameModals';
 
 interface MainMenuProps {
@@ -72,24 +73,22 @@ export const MainMenu: React.FC<MainMenuProps> = ({
     return new Set(activeSave.clearedOrder);
   }, [hasInProgressSave, activeSave]);
 
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewBox = useMemo(() => getBoardViewBox(board.cols, board.rows), [board.cols, board.rows]);
+  const gridLayout = useMemo(() => getGridLayout(board.cols, board.rows), [board.cols, board.rows]);
   const boardGeom = useMemo(() => getBoardArrowGeometry(board), [board]);
 
   const previewPaths = useMemo(() => {
     const { tracksById, restSlices, arrowheadPath, cellSize } = boardGeom;
     const missingItems: { id: string; strokeWidth: number; slice: RestSlice }[] = [];
     const activeItems: { id: string; strokeWidth: number; slice: RestSlice; color?: string }[] = [];
-    const revealedPixels: { key: string; x: number; y: number; fill: string }[] = [];
+    const revealedCells: MosaicCellDrawEntry[] = [];
     const activeArt = artMode && artData && artData.cols === board.cols && artData.rows === board.rows ? artData : null;
     const arrowPalette = activeArt
       ? darkMode
         ? activeArt.arrowColorsDark
         : activeArt.arrowColorsLight
       : null;
-
-    const topLeft = getCellCenter(0, 0, board.cols, board.rows);
-    const originX = topLeft.x - cellSize * 0.5;
-    const originY = topLeft.y - cellSize * 0.5;
 
     for (const arrow of board.arrows) {
       const track = tracksById.get(arrow.id);
@@ -101,11 +100,11 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           for (const cell of arrow.cells) {
             const fill = activeArt.cellColors[cell.r * board.cols + cell.c];
             if (fill) {
-              revealedPixels.push({
-                key: `${cell.c},${cell.r}`,
-                x: originX + cell.c * cellSize,
-                y: originY + cell.r * cellSize,
+              revealedCells.push({
+                c: cell.c,
+                r: cell.r,
                 fill,
+                alpha: 1,
               });
             }
           }
@@ -117,8 +116,78 @@ export const MainMenu: React.FC<MainMenuProps> = ({
       }
     }
 
-    return { headPath: arrowheadPath, missingItems, activeItems, revealedPixels, cellSize };
+    return { headPath: arrowheadPath, missingItems, activeItems, revealedCells, cellSize };
   }, [board, boardGeom, clearedSet, artMode, artData, darkMode]);
+
+  useLayoutEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+
+    const draw = (measuredW?: number, measuredH?: number) => {
+      let cssW = measuredW ?? 0;
+      let cssH = measuredH ?? 0;
+      if (cssW <= 0 || cssH <= 0) {
+        const rect = canvas.getBoundingClientRect();
+        cssW = rect.width;
+        cssH = rect.height;
+      }
+      if (cssW <= 0 || cssH <= 0) return;
+
+      const dpr =
+        typeof window !== 'undefined'
+          ? Math.min(4, Math.max(1, window.devicePixelRatio || 1))
+          : 1;
+      const targetW = Math.max(1, Math.round(cssW * dpr));
+      const targetH = Math.max(1, Math.round(cssH * dpr));
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      if (previewPaths.revealedCells.length === 0) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+
+      drawMosaicCellsToCanvas(
+        ctx,
+        canvas.width,
+        canvas.height,
+        cssW,
+        cssH,
+        { x: 0, y: 0, w: viewBox.width, h: viewBox.height },
+        gridLayout.originX,
+        gridLayout.originY,
+        gridLayout.cellSize,
+        board.cols,
+        board.rows,
+        previewPaths.revealedCells
+      );
+    };
+
+    draw();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        draw(entry.contentRect.width, entry.contentRect.height);
+      } else {
+        draw();
+      }
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [
+    previewPaths.revealedCells,
+    viewBox.width,
+    viewBox.height,
+    gridLayout.originX,
+    gridLayout.originY,
+    gridLayout.cellSize,
+    board.cols,
+    board.rows,
+  ]);
 
   const remainingCount = board.arrows.length - clearedSet.size;
   const missingStroke = darkMode ? '#334155' : '#D1D5DB';
@@ -136,59 +205,58 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             style={{ aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
             className="mx-auto h-[26dvh] min-h-[120px] max-h-[240px] w-auto shrink-0 rounded-xl border border-slate-200 bg-[#FAFBFD] p-2 dark:border-slate-800 dark:bg-slate-950 sm:mx-0 sm:h-[46dvh] sm:max-h-[300px] sm:w-auto"
           >
-            <svg
-              viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
-              className="h-full w-full"
-              aria-hidden="true"
-            >
-              {previewPaths.revealedPixels.map((px) => (
-                <rect
-                  key={px.key}
-                  x={px.x}
-                  y={px.y}
-                  width={previewPaths.cellSize + 0.12}
-                  height={previewPaths.cellSize + 0.12}
-                  fill={px.fill}
-                />
-              ))}
-              {previewPaths.missingItems.map((item) => (
-                <g key={item.id}>
-                  <path
-                    d={item.slice.pathD}
-                    fill="none"
-                    stroke={missingStroke}
-                    strokeWidth={item.strokeWidth}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d={previewPaths.headPath}
-                    fill={missingStroke}
-                    transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
-                  />
-                </g>
-              ))}
-              {previewPaths.activeItems.map((item) => {
-                const stroke = item.color ?? activeStroke;
-                return (
-                  <g key={item.id}>
-                    <path
-                      d={item.slice.pathD}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={item.strokeWidth}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d={previewPaths.headPath}
-                      fill={stroke}
-                      transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
-                    />
+            <div className="relative h-full w-full">
+              <canvas
+                ref={previewCanvasRef}
+                className="pointer-events-none absolute inset-0 h-full w-full"
+                aria-hidden="true"
+              />
+              <svg
+                viewBox={`0 0 ${viewBox.width} ${viewBox.height}`}
+                className="relative h-full w-full"
+                aria-hidden="true"
+              >
+                {previewPaths.missingItems.length > 0 && (
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {previewPaths.missingItems.map((item) => (
+                      <React.Fragment key={item.id}>
+                        <path
+                          d={item.slice.pathD}
+                          stroke={missingStroke}
+                          strokeWidth={item.strokeWidth}
+                        />
+                        <path
+                          d={previewPaths.headPath}
+                          fill={missingStroke}
+                          transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
+                        />
+                      </React.Fragment>
+                    ))}
                   </g>
-                );
-              })}
-            </svg>
+                )}
+                {previewPaths.activeItems.length > 0 && (
+                  <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+                    {previewPaths.activeItems.map((item) => {
+                      const stroke = item.color ?? activeStroke;
+                      return (
+                        <React.Fragment key={item.id}>
+                          <path
+                            d={item.slice.pathD}
+                            stroke={stroke}
+                            strokeWidth={item.strokeWidth}
+                          />
+                          <path
+                            d={previewPaths.headPath}
+                            fill={stroke}
+                            transform={`translate(${item.slice.headX.toFixed(2)} ${item.slice.headY.toFixed(2)}) rotate(${item.slice.headAngleDeg.toFixed(2)})`}
+                          />
+                        </React.Fragment>
+                      );
+                    })}
+                  </g>
+                )}
+              </svg>
+            </div>
           </div>
 
           {/* Last Played Puzzle Details & Actions */}

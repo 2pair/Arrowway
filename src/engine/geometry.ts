@@ -147,109 +147,120 @@ export function dirToAngleDeg(dir: Direction): number {
   }
 }
 
-/**
- * Builds a smooth rounded-corner polyline sampled by cumulative arc length,
- * extending far beyond the board so valid arrows snake all the way off the screen.
- */
-export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number): ArrowTrack {
-  const { width, height, cellSize } = getBoardViewBox(cols, rows);
-  const offsetX = (width - cellSize * cols) / 2;
-  const offsetY = (height - cellSize * rows) / 2;
-
-  const centers = arrow.cells.map((cell) => ({
-    x: offsetX + (cell.c + 0.5) * cellSize,
-    y: offsetY + (cell.r + 0.5) * cellSize,
-  }));
+function buildArrowTrackWithLayout(
+  arrow: ArrowEntity,
+  cellSize: number,
+  offsetX: number,
+  offsetY: number
+): ArrowTrack {
+  const cells = arrow.cells;
+  const cellCount = cells.length;
   const { dc, dr } = DIR_DELTA[arrow.dir];
 
-  const headCenter = centers[centers.length - 1];
+  const lastCell = cells[cellCount - 1];
   const neckLeadDist = cellSize * 0.25;
-  const basePoint = {
-    x: headCenter.x + dc * neckLeadDist,
-    y: headCenter.y + dr * neckLeadDist,
-  };
+  const baseX = offsetX + (lastCell.c + 0.5) * cellSize + dc * neckLeadDist;
+  const baseY = offsetY + (lastCell.r + 0.5) * cellSize + dr * neckLeadDist;
 
   // Extend straight exit ray 3600 SVG units past the head so it clears any screen edge
   const exitDist = 3600;
-  const exitPoint = {
-    x: basePoint.x + dc * exitDist,
-    y: basePoint.y + dr * exitDist,
-  };
+  const exitX = baseX + dc * exitDist;
+  const exitY = baseY + dr * exitDist;
 
-  // Convert body waypoints into rounded-corner polyline points
-  const waypoints = [...centers, basePoint];
-  const bodyPoints: { x: number; y: number }[] = [waypoints[0]];
+  const wpCount = cellCount + 1;
+  const wpX = new Float64Array(wpCount);
+  const wpY = new Float64Array(wpCount);
+  for (let i = 0; i < cellCount; i++) {
+    wpX[i] = offsetX + (cells[i].c + 0.5) * cellSize;
+    wpY[i] = offsetY + (cells[i].r + 0.5) * cellSize;
+  }
+  wpX[cellCount] = baseX;
+  wpY[cellCount] = baseY;
+
+  const bodyX: number[] = [wpX[0]];
+  const bodyY: number[] = [wpY[0]];
   const cornerRadius = cellSize * 0.28;
   const curveSteps = 6;
 
-  for (let i = 1; i < waypoints.length - 1; i++) {
-    const prev = waypoints[i - 1];
-    const curr = waypoints[i];
-    const next = waypoints[i + 1];
+  for (let i = 1; i < wpCount - 1; i++) {
+    const prevX = wpX[i - 1];
+    const prevY = wpY[i - 1];
+    const currX = wpX[i];
+    const currY = wpY[i];
+    const nextX = wpX[i + 1];
+    const nextY = wpY[i + 1];
 
-    const d1 = dist(prev.x, prev.y, curr.x, curr.y);
-    const d2 = dist(curr.x, curr.y, next.x, next.y);
+    const d1 = dist(prevX, prevY, currX, currY);
+    const d2 = dist(currX, currY, nextX, nextY);
     if (d1 < 0.001 || d2 < 0.001) continue;
 
-    const u1x = (curr.x - prev.x) / d1;
-    const u1y = (curr.y - prev.y) / d1;
-    const u2x = (next.x - curr.x) / d2;
-    const u2y = (next.y - curr.y) / d2;
+    const u1x = (currX - prevX) / d1;
+    const u1y = (currY - prevY) / d1;
+    const u2x = (nextX - currX) / d2;
+    const u2y = (nextY - currY) / d2;
 
     if (u1x * u2x + u1y * u2y > 0.995) continue;
 
     const r = Math.min(cornerRadius, d1 * 0.45, d2 * 0.45);
-    const pStartX = curr.x - u1x * r;
-    const pStartY = curr.y - u1y * r;
-    const pEndX = curr.x + u2x * r;
-    const pEndY = curr.y + u2y * r;
+    const pStartX = currX - u1x * r;
+    const pStartY = currY - u1y * r;
+    const pEndX = currX + u2x * r;
+    const pEndY = currY + u2y * r;
 
     for (let step = 0; step <= curveSteps; step++) {
       const t = step / curveSteps;
       const omt = 1 - t;
-      bodyPoints.push({
-        x: omt * omt * pStartX + 2 * omt * t * curr.x + t * t * pEndX,
-        y: omt * omt * pStartY + 2 * omt * t * curr.y + t * t * pEndY,
-      });
+      bodyX.push(omt * omt * pStartX + 2 * omt * t * currX + t * t * pEndX);
+      bodyY.push(omt * omt * pStartY + 2 * omt * t * currY + t * t * pEndY);
     }
   }
 
-  bodyPoints.push(basePoint);
+  bodyX.push(baseX);
+  bodyY.push(baseY);
 
   // Build deduplicated cumulative arc-length samples with pre-formatted coordinates
-  const dedupedPoints: { x: number; y: number; s: number }[] = [];
+  const dedupX: number[] = [];
+  const dedupY: number[] = [];
+  const dedupS: number[] = [];
   let s = 0;
-  for (let i = 0; i < bodyPoints.length; i++) {
-    const p = bodyPoints[i];
-    if (dedupedPoints.length > 0) {
-      const prev = dedupedPoints[dedupedPoints.length - 1];
-      const seg = dist(prev.x, prev.y, p.x, p.y);
+  for (let i = 0; i < bodyX.length; i++) {
+    const px = bodyX[i];
+    const py = bodyY[i];
+    if (dedupX.length > 0) {
+      const prevIdx = dedupX.length - 1;
+      const seg = dist(dedupX[prevIdx], dedupY[prevIdx], px, py);
       if (seg < 0.001) continue;
       s += seg;
     }
-    dedupedPoints.push({ x: p.x, y: p.y, s });
+    dedupX.push(px);
+    dedupY.push(py);
+    dedupS.push(s);
   }
 
   const exitAngle = dirToAngleDeg(arrow.dir);
-  const samples: TrackSample[] = dedupedPoints.map((p, idx) => {
-    const nextP = dedupedPoints[idx + 1];
-    return {
-      x: p.x,
-      y: p.y,
-      s: p.s,
-      angleDeg: nextP ? angleDeg(p.x, p.y, nextP.x, nextP.y) : exitAngle,
-      coordStr: `${p.x.toFixed(2)} ${p.y.toFixed(2)}`,
+  const dedupLen = dedupX.length;
+  const samples: TrackSample[] = new Array(dedupLen + 1);
+  for (let idx = 0; idx < dedupLen; idx++) {
+    const px = dedupX[idx];
+    const py = dedupY[idx];
+    const hasNext = idx + 1 < dedupLen;
+    samples[idx] = {
+      x: px,
+      y: py,
+      s: dedupS[idx],
+      angleDeg: hasNext ? angleDeg(px, py, dedupX[idx + 1], dedupY[idx + 1]) : exitAngle,
+      coordStr: `${px.toFixed(2)} ${py.toFixed(2)}`,
     };
-  });
+  }
 
   const bodyLength = s;
-  samples.push({
-    x: exitPoint.x,
-    y: exitPoint.y,
+  samples[dedupLen] = {
+    x: exitX,
+    y: exitY,
     s: bodyLength + exitDist,
     angleDeg: exitAngle,
-    coordStr: `${exitPoint.x.toFixed(2)} ${exitPoint.y.toFixed(2)}`,
-  });
+    coordStr: `${exitX.toFixed(2)} ${exitY.toFixed(2)}`,
+  };
 
   return {
     samples,
@@ -259,6 +270,17 @@ export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number):
     strokeWidth: Math.max(0.95, Math.min(2.8, cellSize * 0.095)),
     headTipOffset: cellSize * 0.19,
   };
+}
+
+/**
+ * Builds a smooth rounded-corner polyline sampled by cumulative arc length,
+ * extending far beyond the board so valid arrows snake all the way off the screen.
+ */
+export function buildArrowTrack(arrow: ArrowEntity, cols: number, rows: number): ArrowTrack {
+  const { width, height, cellSize } = getBoardViewBox(cols, rows);
+  const offsetX = (width - cellSize * cols) / 2;
+  const offsetY = (height - cellSize * rows) / 2;
+  return buildArrowTrackWithLayout(arrow, cellSize, offsetX, offsetY);
 }
 
 function sampleAt(
@@ -369,13 +391,16 @@ export function getBoardArrowGeometry(board: PuzzleBoard): BoardArrowGeometry {
   const cached = boardGeometryCache.get(board);
   if (cached) return cached;
 
-  const { cellSize } = getBoardViewBox(board.cols, board.rows);
+  const { width, height, cellSize } = getBoardViewBox(board.cols, board.rows);
+  const offsetX = (width - cellSize * board.cols) / 2;
+  const offsetY = (height - cellSize * board.rows) / 2;
   const arrowheadPath = getArrowheadPath(cellSize);
   const tracksById = new Map<string, ArrowTrack>();
   const restSlices = new Map<string, RestSlice>();
 
-  for (const arrow of board.arrows) {
-    const track = buildArrowTrack(arrow, board.cols, board.rows);
+  for (let i = 0; i < board.arrows.length; i++) {
+    const arrow = board.arrows[i];
+    const track = buildArrowTrackWithLayout(arrow, cellSize, offsetX, offsetY);
     tracksById.set(arrow.id, track);
     restSlices.set(arrow.id, sliceArrowAtOffset(track, 0));
   }

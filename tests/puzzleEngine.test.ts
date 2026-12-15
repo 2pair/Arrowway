@@ -3,11 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildCellMap,
+  cacheGeneratedBoard,
   computeSolveOrder,
   DIFFICULTY_CONFIGS,
   DIFFICULTY_ORDER,
   findRayCollision,
   generatePuzzle,
+  hasCachedGeneratedBoard,
 } from '../src/engine/puzzleGenerator';
 import {
   buildArrowTrack,
@@ -33,9 +35,13 @@ import {
   hasCachedPuzzleArtwork,
   hydratePersistedArtCache,
   invertColor,
+  isArtCacheHydrated,
   isSafeArtworkUrl,
   listUncachedDifficultyLevels,
+  loadPuzzleArtwork,
   PIXEL_FADE_DURATION_MS,
+  prefetchCurrentLevelsArt,
+  prefetchPuzzleArtwork,
   pruneArtCacheEntries,
   resetArtCacheStateForTest,
   saveCachedEntryForTest,
@@ -51,6 +57,13 @@ import {
   STORAGE_KEY,
 } from '../src/utils/preferences';
 import { DifficultyId, SavedPreferences } from '../src/types/game';
+import {
+  computeMosaicAxisPixelEdges,
+  computeMosaicViewportProjection,
+  createMosaicCanvasScratch,
+  drawMosaicCellsToCanvas,
+  drawMosaicGridToCanvas,
+} from '../src/utils/mosaicCanvas';
 
 test('all difficulty boards generate valid, contiguous, deterministic, 100%-solvable mazes', () => {
   for (const diff of DIFFICULTY_ORDER) {
@@ -1062,5 +1075,653 @@ test('settings and progress migrate cleanly from legacy versions and persist acr
     }
   }
 });
+
+test('mosaic canvas snaps adjacent cell edges contiguously with zero gaps or overlaps at all zoom levels', () => {
+  const cols = 56;
+  const rows = 96;
+  const vb = getBoardViewBox(cols, rows);
+  const layout = getGridLayout(cols, rows);
+  const cssW = 358.33;
+  const cssH = 612.75;
+  const dpr = 3;
+  const canvasW = Math.round(cssW * dpr);
+  const canvasH = Math.round(cssH * dpr);
+
+  const zoomScales = [0.27, 1.0, 1.4, 2.5, 3.3, 8.0, 32.0];
+  for (const zoom of zoomScales) {
+    const viewBox = {
+      x: 42.17 / zoom,
+      y: 78.93 / zoom,
+      w: vb.width / zoom,
+      h: vb.height / zoom,
+    };
+    const proj = computeMosaicViewportProjection(canvasW, canvasH, cssW, cssH, viewBox);
+    assert.ok(proj, `projection valid at ${zoom}x`);
+
+    const colEdges = computeMosaicAxisPixelEdges(
+      layout.originX,
+      layout.cellSize,
+      cols,
+      viewBox.x,
+      proj.scaleX,
+      proj.offsetX
+    );
+    const rowEdges = computeMosaicAxisPixelEdges(
+      layout.originY,
+      layout.cellSize,
+      rows,
+      viewBox.y,
+      proj.scaleY,
+      proj.offsetY
+    );
+
+    assert.equal(colEdges.length, cols + 1);
+    assert.equal(rowEdges.length, rows + 1);
+
+    let totalW = 0;
+    for (let c = 0; c < cols; c++) {
+      const w = colEdges[c + 1] - colEdges[c];
+      assert.ok(w > 0, `col ${c} width must be > 0 at ${zoom}x`);
+      assert.equal(colEdges[c] + w, colEdges[c + 1], 'no gap or overlap between adjacent columns');
+      totalW += w;
+    }
+    assert.equal(totalW, colEdges[cols] - colEdges[0]);
+
+    let totalH = 0;
+    for (let r = 0; r < rows; r++) {
+      const h = rowEdges[r + 1] - rowEdges[r];
+      assert.ok(h > 0, `row ${r} height must be > 0 at ${zoom}x`);
+      assert.equal(rowEdges[r] + h, rowEdges[r + 1], 'no gap or overlap between adjacent rows');
+      totalH += h;
+    }
+    assert.equal(totalH, rowEdges[rows] - rowEdges[0]);
+  }
+});
+
+test('drawMosaicCellsToCanvas emits integer rects, respects alpha, and culls offscreen cells', () => {
+  const filled: Array<{ x: number; y: number; w: number; h: number; fill: string; alpha: number }> = [];
+  let cleared = false;
+  const mockCtx = {
+    globalAlpha: 1,
+    fillStyle: '#000000',
+    clearRect: () => {
+      cleared = true;
+    },
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      filled.push({
+        x,
+        y,
+        w,
+        h,
+        fill: String(mockCtx.fillStyle),
+        alpha: mockCtx.globalAlpha,
+      });
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  const cols = 14;
+  const rows = 24;
+  const vb = getBoardViewBox(cols, rows);
+  const layout = getGridLayout(cols, rows);
+
+  // Zoomed into top-left corner so bottom-right cell is offscreen
+  const zoomedVb = { x: 0, y: 0, w: vb.width / 3, h: vb.height / 3 };
+
+  drawMosaicCellsToCanvas(
+    mockCtx,
+    900,
+    1500,
+    300,
+    500,
+    zoomedVb,
+    layout.originX,
+    layout.originY,
+    layout.cellSize,
+    cols,
+    rows,
+    [
+      { c: 0, r: 0, fill: 'rgb(100, 50, 25)', alpha: 1 },
+      { c: 1, r: 0, fill: 'rgb(110, 55, 30)', alpha: 0.5 },
+      { c: 2, r: 0, fill: 'rgb(120, 60, 35)', alpha: 0 },
+      { c: 13, r: 23, fill: 'rgb(200, 10, 10)', alpha: 1 },
+    ]
+  );
+
+  assert.equal(cleared, true);
+  assert.equal(filled.length, 2, 'zero-alpha and offscreen cells should be skipped');
+  assert.equal(filled[0].x + filled[0].w, filled[1].x, 'adjacent drawn cells share exact edge');
+  assert.equal(filled[0].alpha, 1);
+  assert.equal(filled[1].alpha, 0.5);
+  assert.equal(mockCtx.globalAlpha, 1, 'globalAlpha resets to 1 after drawing');
+  for (const rect of filled) {
+    assert.ok(Number.isInteger(rect.x) && Number.isInteger(rect.y));
+    assert.ok(Number.isInteger(rect.w) && Number.isInteger(rect.h));
+  }
+});
+
+function installArtFetchAndDomMocks(options?: {
+  failClevelandImages?: boolean;
+  failArticRequests?: boolean;
+  idbDelayMs?: number;
+  onImageLoadUrl?: (url: string) => void;
+}) {
+  const globals = globalThis as unknown as {
+    window?: unknown;
+    document?: unknown;
+    localStorage?: Storage;
+    indexedDB?: IDBFactory;
+    Image?: unknown;
+    fetch?: typeof fetch;
+  };
+  const originals = {
+    window: globals.window,
+    document: globals.document,
+    localStorage: globals.localStorage,
+    indexedDB: globals.indexedDB,
+    Image: globals.Image,
+    fetch: globals.fetch,
+  };
+
+  const lsMap = new Map<string, string>();
+  const idbRows = new Map<string, CachedArtEntry>();
+  const fetchLog: string[] = [];
+  const idbDelayMs = options?.idbDelayMs ?? 0;
+
+  const schedule = (fn: () => void) => {
+    if (idbDelayMs > 0) {
+      setTimeout(fn, idbDelayMs);
+    } else {
+      queueMicrotask(fn);
+    }
+  };
+
+  globals.window = globalThis;
+  globals.localStorage = {
+    get length() {
+      return lsMap.size;
+    },
+    clear: () => lsMap.clear(),
+    getItem: (k: string) => lsMap.get(k) ?? null,
+    key: (i: number) => Array.from(lsMap.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      lsMap.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      lsMap.set(k, v);
+    },
+  };
+
+  const makeRequest = <T>(exec: () => T) => {
+    const req: { result?: T; onsuccess?: () => void; onerror?: () => void } = {};
+    schedule(() => {
+      req.result = exec();
+      req.onsuccess?.();
+    });
+    return req;
+  };
+
+  const fakeDb = {
+    objectStoreNames: { contains: () => true },
+    createObjectStore: () => ({}),
+    close: () => {},
+    transaction: () => {
+      const tx: {
+        oncomplete?: () => void;
+        onerror?: () => void;
+        onabort?: () => void;
+        objectStore: () => unknown;
+      } = {
+        objectStore: () => ({
+          getAll: () => makeRequest(() => Array.from(idbRows.values())),
+          getAllKeys: () => makeRequest(() => Array.from(idbRows.keys())),
+          put: (val: CachedArtEntry) => {
+            idbRows.set(val.cacheKey, val);
+          },
+          delete: (k: string) => {
+            idbRows.delete(k);
+          },
+        }),
+      };
+      schedule(() => {
+        schedule(() => tx.oncomplete?.());
+      });
+      return tx;
+    },
+  };
+
+  globals.indexedDB = {
+    open: () => {
+      const openReq: {
+        result?: unknown;
+        onupgradeneeded?: () => void;
+        onsuccess?: () => void;
+        onerror?: () => void;
+        onblocked?: () => void;
+      } = {};
+      schedule(() => {
+        openReq.result = fakeDb;
+        openReq.onsuccess?.();
+      });
+      return openReq as unknown as IDBOpenDBRequest;
+    },
+  } as unknown as IDBFactory;
+
+  globals.document = {
+    createElement: (tag: string) => {
+      assert.equal(tag, 'canvas');
+      let width = 100;
+      let height = 100;
+      return {
+        get width() {
+          return width;
+        },
+        set width(v: number) {
+          width = v;
+        },
+        get height() {
+          return height;
+        },
+        set height(v: number) {
+          height = v;
+        },
+        getContext: () => ({
+          imageSmoothingEnabled: true,
+          imageSmoothingQuality: 'high',
+          drawImage: () => {},
+          getImageData: (_x: number, _y: number, w: number, h: number) => {
+            const data = new Uint8ClampedArray(w * h * 4);
+            for (let i = 0; i < w * h; i++) {
+              data[i * 4] = (i * 19 + 40) % 256;
+              data[i * 4 + 1] = (i * 43 + 70) % 256;
+              data[i * 4 + 2] = (i * 89 + 110) % 256;
+              data[i * 4 + 3] = 255;
+            }
+            return { data };
+          },
+        }),
+        toDataURL: () => 'data:image/jpeg;base64,/9j/mockedArtPayload',
+      };
+    },
+  };
+
+  globals.Image = class MockImage {
+    crossOrigin = '';
+    decoding = '';
+    naturalWidth = 800;
+    naturalHeight = 1000;
+    width = 800;
+    height = 1000;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    private _src = '';
+
+    get src() {
+      return this._src;
+    }
+
+    set src(url: string) {
+      this._src = url;
+      if (!url) return;
+      options?.onImageLoadUrl?.(url);
+      queueMicrotask(() => {
+        if (options?.failClevelandImages && url.includes('openaccess-cdn.clevelandart.org')) {
+          this.onerror?.();
+          return;
+        }
+        this.onload?.();
+      });
+    }
+  };
+
+  globals.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const url = String(input);
+    fetchLog.push(url);
+
+    if (url.includes('api.artic.edu')) {
+      if (options?.failArticRequests) {
+        return new Response(JSON.stringify({ error: 'Artic unavailable' }), { status: 500 });
+      }
+      const parsed = new URL(url);
+      const page = Number(parsed.searchParams.get('page') ?? '1');
+      return new Response(
+        JSON.stringify({
+          pagination: { total: 500 },
+          data: [
+            {
+              id: 1000 + page,
+              title: `Artic Painting ${page}`,
+              artist_display: 'Artic Painter',
+              date_display: '1888',
+              image_id: `artic-img-${page}`,
+            },
+          ],
+          config: {
+            iiif_url: 'https://www.artic.edu/iiif/2',
+            website_url: 'https://www.artic.edu',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('openaccess-api.clevelandart.org')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            id: 5500,
+            title: 'Cleveland Work',
+            creators: [{ description: 'Cleveland Painter' }],
+            creation_date: '1895',
+            url: 'https://www.clevelandart.org/art/5500',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('collectionapi.metmuseum.org/public/collection/v1.1/search')) {
+      return new Response(
+        JSON.stringify({
+          total: 200,
+          objectIDs: Array.from({ length: 200 }, (_, i) => 430000 + i),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('collectionapi.metmuseum.org/public/collection/v1/objects/')) {
+      const id = Number(url.split('/').pop() ?? '430001');
+      return new Response(
+        JSON.stringify({
+          objectID: id,
+          isPublicDomain: true,
+          title: `Met Painting ${id}`,
+          artistDisplayName: 'Met Painter',
+          objectDate: '1902',
+          objectURL: `https://www.metmuseum.org/art/collection/search/${id}`,
+          primaryImageSmall: `https://images.metmuseum.org/CRDImages/ep/web-large/${id}.jpg`,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  return {
+    idbRows,
+    fetchLog,
+    restore: () => {
+      resetArtCacheStateForTest();
+      const entries = Object.entries(originals) as Array<[keyof typeof originals, unknown]>;
+      for (const [key, val] of entries) {
+        if (val === undefined) {
+          delete globals[key];
+        } else {
+          (globals as Record<string, unknown>)[key] = val;
+        }
+      }
+    },
+  };
+}
+
+test('prefetchCurrentLevelsArt downloads all 5 difficulties with provider fallback and restores durably from IndexedDB', async () => {
+  resetArtCacheStateForTest();
+  // Seeded provider for master:1 is cleveland; failing Cleveland CDN CORS exercises real-world fallback to met.
+  const env = installArtFetchAndDomMocks({ failClevelandImages: true });
+
+  try {
+    const levels = { classic: 1, twisted: 1, intricate: 1, master: 1, apex: 1 };
+    await prefetchCurrentLevelsArt(levels, 'classic');
+
+    for (const diff of DIFFICULTY_ORDER) {
+      const board = generatePuzzle(diff, 1);
+      const art = getCachedPuzzleArtwork(board);
+      assert.ok(art, `expected ${diff} level 1 artwork to be prefetched in cache`);
+      assert.equal(art.cols, board.cols);
+      assert.equal(art.rows, board.rows);
+      assert.equal(art.cellColors.length, board.cols * board.rows);
+      assert.equal(hasCachedPuzzleArtwork(diff, 1), true);
+    }
+
+    const masterArt = getCachedPuzzleArtwork(generatePuzzle('master', 1));
+    assert.equal(masterArt?.provider, 'met', 'master:1 should fall back to Met when Cleveland CDN fails CORS');
+    assert.deepEqual(listUncachedDifficultyLevels(levels), []);
+    assert.equal(env.idbRows.size, 5, 'all 5 difficulty artworks saved in IndexedDB');
+
+    // Simulate full app reload: clear memory caches, hydrate asynchronously, verify 0 network calls on switch
+    const fetchesBeforeReload = env.fetchLog.length;
+    resetArtCacheStateForTest();
+    assert.equal(isArtCacheHydrated(), false);
+
+    await hydratePersistedArtCache();
+    assert.equal(isArtCacheHydrated(), true);
+    assert.deepEqual(listUncachedDifficultyLevels(levels), []);
+
+    for (const diff of DIFFICULTY_ORDER) {
+      const board = generatePuzzle(diff, 1);
+      assert.ok(getCachedPuzzleArtwork(board), `${diff}:1 restored synchronously after IndexedDB hydration`);
+    }
+
+    await prefetchCurrentLevelsArt(levels, 'master');
+    assert.equal(env.fetchLog.length, fetchesBeforeReload, 're-running prefetch when cached issues zero fetches');
+  } finally {
+    env.restore();
+  }
+});
+
+test('concurrent background prefetch and foreground art loads do not overwrite cached IndexedDB entries', async () => {
+  resetArtCacheStateForTest();
+  const env = installArtFetchAndDomMocks({ failClevelandImages: true, idbDelayMs: 8 });
+
+  try {
+    const levels = { classic: 1, twisted: 1, intricate: 1, master: 1, apex: 1 };
+    const classic1 = generatePuzzle('classic', 1);
+
+    await Promise.all([
+      loadPuzzleArtwork(classic1),
+      prefetchPuzzleArtwork('classic', 2),
+      prefetchCurrentLevelsArt(levels, 'classic'),
+    ]);
+
+    for (const diff of DIFFICULTY_ORDER) {
+      const board = generatePuzzle(diff, 1);
+      assert.ok(getCachedPuzzleArtwork(board), `${diff}:1 survived concurrent cache writes`);
+    }
+    assert.ok(getCachedPuzzleArtwork(generatePuzzle('classic', 2)), 'classic:2 survived concurrent cache writes');
+    assert.equal(env.idbRows.size, 6, 'all 6 concurrent artworks persisted in IndexedDB without overwrites');
+
+    resetArtCacheStateForTest();
+    await hydratePersistedArtCache();
+    for (const diff of DIFFICULTY_ORDER) {
+      assert.ok(getCachedPuzzleArtwork(generatePuzzle(diff, 1)), `${diff}:1 persisted across reload`);
+    }
+    assert.ok(getCachedPuzzleArtwork(generatePuzzle('classic', 2)), 'classic:2 persisted across reload');
+  } finally {
+    env.restore();
+  }
+});
+
+test('loadPuzzleArtwork recovers from failed primary provider HTTP errors by falling back to the next museum', async () => {
+  resetArtCacheStateForTest();
+  // classic:1 selects artic as primary; fail Artic HTTP requests so it falls back to Cleveland
+  const env = installArtFetchAndDomMocks({ failArticRequests: true, failClevelandImages: false });
+
+  try {
+    const classic1 = generatePuzzle('classic', 1);
+    const art = await loadPuzzleArtwork(classic1);
+    assert.equal(art.provider, 'cleveland');
+    assert.ok(getCachedPuzzleArtwork(classic1), 'fallback artwork is cached cleanly');
+  } finally {
+    env.restore();
+  }
+});
+
+test('background prefetch waits for active foreground artwork load and cache-busts Met CORS URLs', async () => {
+  resetArtCacheStateForTest();
+  const loadedImageUrls: string[] = [];
+  const env = installArtFetchAndDomMocks({
+    failClevelandImages: true,
+    onImageLoadUrl: (url) => loadedImageUrls.push(url),
+  });
+  const globals = globalThis as unknown as {
+    fetch: typeof fetch;
+  };
+  const baseFetch = globals.fetch;
+
+  let releaseForegroundFetch!: () => void;
+  const foregroundHold = new Promise<void>((resolve) => {
+    releaseForegroundFetch = resolve;
+  });
+  let foregroundHeld = false;
+
+  globals.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('api.artic.edu') && !foregroundHeld) {
+      foregroundHeld = true;
+      await foregroundHold;
+    }
+    return baseFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    const classic1 = generatePuzzle('classic', 1);
+    const fgPromise = loadPuzzleArtwork(classic1);
+    const bgPromise = prefetchCurrentLevelsArt(
+      { classic: 1, twisted: 1, intricate: 1, master: 1, apex: 1 },
+      'classic'
+    );
+
+    // Give microtasks/timers time to verify background sweep yields to active foreground load
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(
+      loadedImageUrls.some((u) => u.includes('metmuseum.org')),
+      false,
+      'background Met prefetch must wait until foreground artwork request completes'
+    );
+
+    releaseForegroundFetch();
+    await Promise.all([fgPromise, bgPromise]);
+
+    const metImageUrls = loadedImageUrls.filter((u) => u.includes('images.metmuseum.org'));
+    assert.ok(metImageUrls.length >= 1, 'expected Met images to load for twisted/master/apex');
+    for (const url of metImageUrls) {
+      const corsParam = new URL(url).searchParams.get('cors');
+      assert.ok(corsParam && corsParam !== '1', `expected cache-busted Met ?cors= token, got ${url}`);
+    }
+  } finally {
+    env.restore();
+  }
+});
+
+test('drawMosaicGridToCanvas culls offscreen cells, coalesces contiguous runs, and matches cell-by-cell output', () => {
+  const cols = 14;
+  const rows = 24;
+  const vb = getBoardViewBox(cols, rows);
+  const layout = getGridLayout(cols, rows);
+  const fills: (string | null)[] = new Array(cols * rows).fill(null);
+  const alphas = new Float32Array(cols * rows).fill(1);
+  const entries: { c: number; r: number; fill: string; alpha: number }[] = [];
+
+  for (let c = 0; c <= 3; c++) {
+    fills[1 * cols + c] = 'rgb(40, 80, 120)';
+    entries.push({ c, r: 1, fill: 'rgb(40, 80, 120)', alpha: 1 });
+  }
+  fills[2 * cols + 0] = 'rgb(200, 100, 50)';
+  alphas[2 * cols + 0] = 0.5;
+  entries.push({ c: 0, r: 2, fill: 'rgb(200, 100, 50)', alpha: 0.5 });
+
+  fills[23 * cols + 13] = 'rgb(255, 0, 0)';
+  entries.push({ c: 13, r: 23, fill: 'rgb(255, 0, 0)', alpha: 1 });
+
+  const captureDraw = (useGrid: boolean, curVb: { x: number; y: number; w: number; h: number }) => {
+    const rects: Array<{ x: number; y: number; w: number; h: number; fill: string; alpha: number }> = [];
+    const ctx = {
+      globalAlpha: 1,
+      fillStyle: '#000',
+      clearRect: () => {},
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        rects.push({ x, y, w, h, fill: String(ctx.fillStyle), alpha: ctx.globalAlpha });
+      },
+    } as unknown as CanvasRenderingContext2D;
+    if (useGrid) {
+      drawMosaicGridToCanvas(
+        ctx,
+        900,
+        1500,
+        300,
+        500,
+        curVb,
+        layout.originX,
+        layout.originY,
+        layout.cellSize,
+        cols,
+        rows,
+        fills,
+        alphas,
+        true,
+        createMosaicCanvasScratch(cols, rows)
+      );
+    } else {
+      drawMosaicCellsToCanvas(
+        ctx,
+        900,
+        1500,
+        300,
+        500,
+        curVb,
+        layout.originX,
+        layout.originY,
+        layout.cellSize,
+        cols,
+        rows,
+        entries
+      );
+    }
+    return rects;
+  };
+
+  const zoomedVb = { x: 0, y: 0, w: vb.width / 2.5, h: vb.height / 2.5 };
+  const gridRects = captureDraw(true, zoomedVb);
+  const cellRects = captureDraw(false, zoomedVb);
+
+  assert.equal(gridRects.length, 2, 'coalesces 4 identical contiguous horizontal cells + 1 fading cell');
+  assert.equal(gridRects[0].x, cellRects[0].x);
+  assert.equal(gridRects[0].x + gridRects[0].w, cellRects[3].x + cellRects[3].w);
+  assert.equal(gridRects[0].y, cellRects[0].y);
+  assert.equal(gridRects[0].h, cellRects[0].h);
+  assert.equal(gridRects[1].fill, 'rgb(200, 100, 50)');
+  assert.equal(gridRects[1].alpha, 0.5);
+});
+
+test('incremental cellMap deletion matches full buildCellMap across full Apex solve sequence', () => {
+  const board = generatePuzzle('apex', 1);
+  assert.equal(hasCachedGeneratedBoard('apex', 1), true);
+  cacheGeneratedBoard(board);
+  assert.equal(hasCachedGeneratedBoard('apex', 1), true);
+
+  const solveOrder = computeSolveOrder(board.arrows, board.cols, board.rows);
+  const byId = new Map(board.arrows.map((a) => [a.id, a]));
+  const incrementalMap = buildCellMap(board.arrows);
+  const cleared = new Set<string>();
+
+  for (let i = 0; i < solveOrder.length; i++) {
+    const id = solveOrder[i];
+    const arrow = byId.get(id)!;
+    assert.equal(findRayCollision(arrow, incrementalMap, board.cols, board.rows), null);
+    cleared.add(id);
+    for (const cell of arrow.cells) {
+      incrementalMap.delete(cell.r * 128 + cell.c);
+    }
+    if (i % 200 === 0 || i === solveOrder.length - 1) {
+      const rebuilt = buildCellMap(board.arrows.filter((a) => !cleared.has(a.id)));
+      assert.equal(incrementalMap.size, rebuilt.size);
+    }
+  }
+  assert.equal(incrementalMap.size, 0);
+});
+
+
+
 
 

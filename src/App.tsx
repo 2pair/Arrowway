@@ -44,9 +44,12 @@ import {
 import {
   ArtworkPuzzleData,
   getCachedPuzzleArtwork,
+  hydratePersistedArtCache,
+  isArtCacheHydrated,
   loadPuzzleArtwork,
   prefetchCurrentLevelsArt,
   prefetchPuzzleArtwork,
+  prefetchUpcomingBoards,
   syncInProgressArtPriority,
 } from './utils/artMode';
 import {
@@ -56,6 +59,35 @@ import {
   savePreferences,
 } from './utils/preferences';
 import { soundEngine } from './utils/sound';
+
+const LiveElapsedTimer: React.FC<{
+  isRunning: boolean;
+  startedAt: number | null;
+  accumulatedMs: number;
+}> = React.memo(({ isRunning, startedAt, accumulatedMs }) => {
+  const [now, setNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isRunning || startedAt === null) return;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setNow(Date.now());
+    };
+    tick();
+    const interval = window.setInterval(tick, 250);
+    const onVisibility = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isRunning, startedAt]);
+
+  const ms = startedAt === null ? accumulatedMs : accumulatedMs + Math.max(0, now - startedAt);
+  return <span className="font-mono-tabular text-slate-700 dark:text-slate-300">{formatDuration(ms)}</span>;
+});
 
 export default function App() {
   const [prefs, setPrefs] = useState<SavedPreferences>(() => loadPreferences());
@@ -137,6 +169,12 @@ export default function App() {
   const lastOpenedPuzzleKeyRef = useRef<string | null>(null);
   const boardTransformRef = useRef<BoardViewportTransform>(boardTransform);
   boardTransformRef.current = boardTransform;
+  const maxZoomRef = useRef<number>(maxZoom);
+  maxZoomRef.current = maxZoom;
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
+  const zoomOutBtnRef = useRef<HTMLButtonElement | null>(null);
+  const zoomInBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isZoomDisabledRef = useRef<boolean>(false);
   const errorKeyCounter = useRef<number>(1);
   const boardContainerRef = useRef<HTMLDivElement | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(() =>
@@ -155,19 +193,14 @@ export default function App() {
     return map;
   }, [board.arrows]);
 
-  const remainingArrows = useMemo(
-    () => board.arrows.filter((a) => !clearedIds.has(a.id)),
-    [board.arrows, clearedIds]
-  );
-
-  const activeCellMap = useMemo(
-    () => buildCellMap(remainingArrows),
-    [remainingArrows]
-  );
-
+  const boardRef = useRef<PuzzleBoard>(board);
+  boardRef.current = board;
   const clearedOrderRef = useRef<string[]>(clearedOrder);
   const clearedIdsRef = useRef<Set<string>>(clearedIds);
-  const activeCellMapRef = useRef<Map<number, string>>(activeCellMap);
+  const activeCellMapRef = useRef<Map<number, string> | null>(null);
+  if (activeCellMapRef.current === null) {
+    activeCellMapRef.current = buildCellMap(board.arrows);
+  }
   const mistakesRef = useRef<number>(mistakes);
   const hintsUsedRef = useRef<number>(hintsUsed);
   const livesRemainingRef = useRef<number>(livesRemaining);
@@ -175,9 +208,11 @@ export default function App() {
   const startedAtRef = useRef<number | null>(startedAt);
   const accumulatedMsRef = useRef<number>(accumulatedMs);
 
+  const pendingActiveSaveRef = useRef<ActivePuzzleSave | null>(null);
+  const saveDebounceTimerRef = useRef<number | null>(null);
+
   clearedOrderRef.current = clearedOrder;
   clearedIdsRef.current = clearedIds;
-  activeCellMapRef.current = activeCellMap;
   mistakesRef.current = mistakes;
   hintsUsedRef.current = hintsUsed;
   livesRemainingRef.current = livesRemaining;
@@ -231,7 +266,38 @@ export default function App() {
     };
   }, []);
 
-  // Persist preferences, stats, theme class, and saves
+  const clearPendingSaveTimer = useCallback(() => {
+    if (saveDebounceTimerRef.current !== null) {
+      window.clearTimeout(saveDebounceTimerRef.current);
+      saveDebounceTimerRef.current = null;
+    }
+  }, []);
+
+  const buildMergedPrefsWithPendingSave = useCallback((basePrefs: SavedPreferences): SavedPreferences => {
+    const pending = pendingActiveSaveRef.current;
+    if (!pending) return basePrefs;
+    const key = getPuzzleKey(pending.difficulty, pending.level);
+    return {
+      ...basePrefs,
+      difficulty: pending.difficulty,
+      currentLevelByDifficulty: {
+        ...basePrefs.currentLevelByDifficulty,
+        [pending.difficulty]: pending.level,
+      },
+      savesByPuzzle: {
+        ...basePrefs.savesByPuzzle,
+        [key]: pending,
+      },
+    };
+  }, []);
+
+  const flushPendingSaveToStorageOnly = useCallback(() => {
+    clearPendingSaveTimer();
+    if (!pendingActiveSaveRef.current) return;
+    savePreferences(buildMergedPrefsWithPendingSave(prefsRef.current));
+  }, [clearPendingSaveTimer, buildMergedPrefsWithPendingSave]);
+
+  // Persist preferences, stats, theme class, and saves (merging any pending active snapshot)
   useEffect(() => {
     soundEngine.setEnabled(prefs.soundEnabled);
     document.documentElement.classList.toggle('dark', effectiveDarkMode);
@@ -240,8 +306,28 @@ export default function App() {
     if (metaTheme) {
       metaTheme.setAttribute('content', effectiveDarkMode ? '#0F172A' : '#FFFFFF');
     }
-    savePreferences(prefs);
-  }, [prefs, effectiveDarkMode]);
+    clearPendingSaveTimer();
+    savePreferences(buildMergedPrefsWithPendingSave(prefs));
+  }, [prefs, effectiveDarkMode, clearPendingSaveTimer, buildMergedPrefsWithPendingSave]);
+
+  // Flush debounced active puzzle progress synchronously before page hide/unload
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFlush = () => {
+      flushPendingSaveToStorageOnly();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) flushPendingSaveToStorageOnly();
+    };
+    window.addEventListener('pagehide', onFlush);
+    window.addEventListener('beforeunload', onFlush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onFlush);
+      window.removeEventListener('beforeunload', onFlush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushPendingSaveToStorageOnly]);
 
   // Keep art cache eviction priority synced with in-progress boards and every difficulty's current level
   useEffect(() => {
@@ -259,17 +345,46 @@ export default function App() {
     syncInProgressArtPriority(priorityKeys);
   }, [prefs.savesByPuzzle, prefs.currentLevelByDifficulty, board.difficulty, board.level]);
 
-  // Background prefetch Art Mode assets for the current level of every difficulty on game start
+  // Background prefetch Art Mode assets & predictively warm upcoming puzzle boards off-thread on idle
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      prefetchCurrentLevelsArt(prefs.currentLevelByDifficulty, board.difficulty);
-    }, 300);
-    return () => window.clearTimeout(timer);
-    // Run once on game boot
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (artLoading || isReplaying) return;
+    let idleId: number | null = null;
+    const winWithIdle = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
 
-  // Load Art Institute artwork seeded by puzzle when Art Mode is active, and prefetch next level
+    const runWarmup = () => {
+      void prefetchCurrentLevelsArt(prefs.currentLevelByDifficulty, board.difficulty);
+      const targets: Array<{ difficulty: DifficultyId; level: number }> = [
+        { difficulty: board.difficulty, level: board.level + 1 },
+      ];
+      for (const diff of DIFFICULTY_ORDER) {
+        targets.push({
+          difficulty: diff,
+          level: prefs.currentLevelByDifficulty[diff] ?? 1,
+        });
+      }
+      void prefetchUpcomingBoards(targets);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (typeof winWithIdle.requestIdleCallback === 'function') {
+        idleId = winWithIdle.requestIdleCallback(runWarmup, { timeout: 1500 });
+      } else {
+        runWarmup();
+      }
+    }, 600);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (idleId !== null && typeof winWithIdle.cancelIdleCallback === 'function') {
+        winWithIdle.cancelIdleCallback(idleId);
+      }
+    };
+  }, [prefs.currentLevelByDifficulty, board.difficulty, board.level, prefs.artMode, artLoading, isReplaying]);
+
+  // Load museum artwork seeded by puzzle when Art Mode is active, and prefetch next level
   useEffect(() => {
     if (!prefs.artMode) {
       setArtData(null);
@@ -284,32 +399,48 @@ export default function App() {
       setArtData(cached);
       setArtLoading(false);
       setArtResolvedBoardId(board.id);
-      prefetchPuzzleArtwork(board.difficulty, board.level + 1);
+      void prefetchPuzzleArtwork(board.difficulty, board.level + 1);
       return;
     }
 
     const controller = new AbortController();
-    setArtLoading(true);
     setArtData(null);
     setArtResolvedBoardId(null);
 
-    loadPuzzleArtwork(board, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setArtData(data);
+    const resolveArtwork = async () => {
+      if (!isArtCacheHydrated()) {
+        await hydratePersistedArtCache();
+        if (controller.signal.aborted) return;
+
+        const hydratedCached = getCachedPuzzleArtwork(board);
+        if (hydratedCached) {
+          setArtData(hydratedCached);
           setArtLoading(false);
           setArtResolvedBoardId(board.id);
-          prefetchPuzzleArtwork(board.difficulty, board.level + 1);
+          void prefetchPuzzleArtwork(board.difficulty, board.level + 1);
+          return;
         }
-      })
-      .catch((err) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (!controller.signal.aborted) {
-          setArtData(null);
-          setArtLoading(false);
-          setArtResolvedBoardId(board.id);
-        }
-      });
+      }
+
+      if (controller.signal.aborted) return;
+      setArtLoading(true);
+      const data = await loadPuzzleArtwork(board, controller.signal);
+      if (!controller.signal.aborted) {
+        setArtData(data);
+        setArtLoading(false);
+        setArtResolvedBoardId(board.id);
+        void prefetchPuzzleArtwork(board.difficulty, board.level + 1);
+      }
+    };
+
+    resolveArtwork().catch((err) => {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (!controller.signal.aborted) {
+        setArtData(null);
+        setArtLoading(false);
+        setArtResolvedBoardId(board.id);
+      }
+    });
 
     return () => controller.abort();
   }, [prefs.artMode, board]);
@@ -333,14 +464,7 @@ export default function App() {
     }
   }, [prefs.savesByPuzzle, board]);
 
-  // Live timer while actively playing
-  useEffect(() => {
-    if (status !== 'PLAYING' || startedAt === null) return;
-    const interval = window.setInterval(() => {
-      setElapsedMs(accumulatedMs + (Date.now() - startedAt));
-    }, 250);
-    return () => window.clearInterval(interval);
-  }, [status, startedAt, accumulatedMs]);
+  // Keep viewport height synced across resize / orientation / virtual keyboard shifts
 
   useEffect(() => {
     const syncViewport = () => {
@@ -379,13 +503,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    return () => cancelTimersAndReplay();
-  }, [cancelTimersAndReplay]);
+    return () => {
+      cancelTimersAndReplay();
+      flushPendingSaveToStorageOnly();
+    };
+  }, [cancelTimersAndReplay, flushPendingSaveToStorageOnly]);
 
   const getCurrentElapsed = useCallback(() => {
-    if (startedAt === null) return accumulatedMs;
-    return accumulatedMs + (Date.now() - startedAt);
-  }, [accumulatedMs, startedAt]);
+    if (startedAtRef.current === null) return accumulatedMsRef.current;
+    return accumulatedMsRef.current + (Date.now() - startedAtRef.current);
+  }, []);
 
   const saveInProgressSnapshot = useCallback(
     (
@@ -394,20 +521,25 @@ export default function App() {
       nextMistakes: number,
       nextHints: number,
       nextLives: number,
-      nextElapsedMs: number
+      nextElapsedMs: number,
+      immediate = false
     ) => {
-      const key = getPuzzleKey(nextBoard.difficulty, nextBoard.level);
-      setPrefs((prev) => {
-        const nextSave: ActivePuzzleSave = {
-          difficulty: nextBoard.difficulty,
-          level: nextBoard.level,
-          clearedOrder: nextOrder,
-          mistakes: nextMistakes,
-          hintsUsed: nextHints,
-          livesRemaining: nextLives,
-          elapsedMs: nextElapsedMs,
-        };
-        return {
+      const nextSave: ActivePuzzleSave = {
+        difficulty: nextBoard.difficulty,
+        level: nextBoard.level,
+        clearedOrder: nextOrder,
+        mistakes: nextMistakes,
+        hintsUsed: nextHints,
+        livesRemaining: nextLives,
+        elapsedMs: nextElapsedMs,
+      };
+      pendingActiveSaveRef.current = nextSave;
+
+      if (immediate) {
+        clearPendingSaveTimer();
+        const key = getPuzzleKey(nextBoard.difficulty, nextBoard.level);
+        pendingActiveSaveRef.current = null;
+        setPrefs((prev) => ({
           ...prev,
           difficulty: nextBoard.difficulty,
           currentLevelByDifficulty: {
@@ -418,20 +550,31 @@ export default function App() {
             ...prev.savesByPuzzle,
             [key]: nextSave,
           },
-        };
-      });
+        }));
+        return;
+      }
+
+      clearPendingSaveTimer();
+      saveDebounceTimerRef.current = window.setTimeout(() => {
+        saveDebounceTimerRef.current = null;
+        if (!pendingActiveSaveRef.current) return;
+        savePreferences(buildMergedPrefsWithPendingSave(prefsRef.current));
+      }, 500);
     },
-    []
+    [clearPendingSaveTimer, buildMergedPrefsWithPendingSave]
   );
 
   const resetBoardProgress = useCallback(
     (nextBoard?: PuzzleBoard, nextStatus: GameStatus = 'PLAYING') => {
       cancelTimersAndReplay();
+      clearPendingSaveTimer();
+      pendingActiveSaveRef.current = null;
       const targetBoard = nextBoard ?? board;
       const targetKey = getPuzzleKey(targetBoard.difficulty, targetBoard.level);
       lastOpenedPuzzleKeyRef.current = nextStatus === 'PLAYING' ? targetKey : null;
       if (nextBoard) {
         setBoard(nextBoard);
+        boardRef.current = nextBoard;
       }
       setClearedOrder([]);
       clearedOrderRef.current = [];
@@ -476,7 +619,7 @@ export default function App() {
         };
       });
     },
-    [board, cancelTimersAndReplay]
+    [board, cancelTimersAndReplay, clearPendingSaveTimer]
   );
 
   const startStaggeredReplay = useCallback(
@@ -545,8 +688,9 @@ export default function App() {
           const finalOrder = [...initialClearedOrder, ...animateIds];
           clearedOrderRef.current = finalOrder;
           clearedIdsRef.current = new Set(finalOrder);
+          const activeBoard = boardRef.current;
           activeCellMapRef.current = buildCellMap(
-            board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+            activeBoard.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
           );
           onComplete();
         } else {
@@ -567,6 +711,8 @@ export default function App() {
       completionHints: number,
       isAutoSolveCall = false
     ) => {
+      clearPendingSaveTimer();
+      pendingActiveSaveRef.current = null;
       const wasAutoSolve =
         isAutoSolveCall || autoSolveEnabledRef.current || autoSolveUsedRef.current;
       setElapsedMs(completionElapsedMs);
@@ -870,6 +1016,8 @@ export default function App() {
     if (status === 'PLAYING') {
       const currentElapsed = getCurrentElapsed();
       if (activeClearedOrder.length >= board.arrows.length) {
+        clearPendingSaveTimer();
+        pendingActiveSaveRef.current = null;
         const isPerfect = mistakes === 0 && hintsUsed === 0;
         const nextLevel = board.level + 1;
         prefetchCurrentLevelsArt(
@@ -884,10 +1032,16 @@ export default function App() {
         setCurrentLevel(nextLevel);
         const nextBoard = generatePuzzle(board.difficulty, nextLevel);
         setBoard(nextBoard);
+        boardRef.current = nextBoard;
         setBoardTransform({ scale: 1, panX: 0, panY: 0 });
         const nextKey = getPuzzleKey(board.difficulty, nextLevel);
         const existingNextSave = prefs.savesByPuzzle[nextKey];
         if (existingNextSave && existingNextSave.clearedOrder.length < nextBoard.arrows.length) {
+          clearedOrderRef.current = existingNextSave.clearedOrder;
+          clearedIdsRef.current = new Set(existingNextSave.clearedOrder);
+          activeCellMapRef.current = buildCellMap(
+            nextBoard.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+          );
           setClearedOrder(existingNextSave.clearedOrder);
           setLivesRemaining(Math.max(1, existingNextSave.livesRemaining));
           setMistakes(existingNextSave.mistakes);
@@ -895,6 +1049,9 @@ export default function App() {
           setAccumulatedMs(existingNextSave.elapsedMs);
           setElapsedMs(existingNextSave.elapsedMs);
         } else {
+          clearedOrderRef.current = [];
+          clearedIdsRef.current = new Set();
+          activeCellMapRef.current = buildCellMap(nextBoard.arrows);
           setClearedOrder([]);
           setLivesRemaining(MAX_LIVES);
           setMistakes(0);
@@ -988,7 +1145,8 @@ export default function App() {
           mistakes,
           hintsUsed,
           livesRemaining,
-          currentElapsed
+          currentElapsed,
+          true
         );
       }
     } else {
@@ -1025,6 +1183,20 @@ export default function App() {
     prefs.savesByPuzzle,
   ]);
 
+  const handleLiveTransformChange = useCallback((next: BoardViewportTransform) => {
+    boardTransformRef.current = next;
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${next.scale.toFixed(1)}×`;
+    }
+    const disabledByState = isZoomDisabledRef.current;
+    if (zoomOutBtnRef.current) {
+      zoomOutBtnRef.current.disabled = disabledByState || next.scale <= 1.01;
+    }
+    if (zoomInBtnRef.current) {
+      zoomInBtnRef.current.disabled = disabledByState || next.scale >= maxZoomRef.current - 0.05;
+    }
+  }, []);
+
   const handleZoomStep = useCallback(
     (factor: number) => {
       const rect = boardContainerRef.current?.getBoundingClientRect();
@@ -1032,22 +1204,23 @@ export default function App() {
       const boardH = rect && rect.height > 0 ? rect.height : Math.max(240, window.innerHeight - 170);
       const vb = getBoardViewBox(board.cols, board.rows);
       const curMaxZoom = getMaxZoom(board.cols, board.rows, boardW, boardH);
-      setBoardTransform((prev) => {
-        const nextScale = prev.scale * factor;
-        const cx = boardW / 2;
-        const cy = boardH / 2;
-        const bx = (cx - prev.panX) / prev.scale;
-        const by = (cy - prev.panY) / prev.scale;
-        return clampTransform(
-          nextScale,
-          cx - bx * nextScale,
-          cy - by * nextScale,
-          boardW,
-          boardH,
-          curMaxZoom,
-          vb
-        );
-      });
+      const prev = boardTransformRef.current;
+      const nextScale = prev.scale * factor;
+      const cx = boardW / 2;
+      const cy = boardH / 2;
+      const bx = (cx - prev.panX) / prev.scale;
+      const by = (cy - prev.panY) / prev.scale;
+      const next = clampTransform(
+        nextScale,
+        cx - bx * nextScale,
+        cy - by * nextScale,
+        boardW,
+        boardH,
+        curMaxZoom,
+        vb
+      );
+      boardTransformRef.current = next;
+      setBoardTransform(next);
     },
     [board.cols, board.rows]
   );
@@ -1065,8 +1238,11 @@ export default function App() {
 
       // Browsing levels in the menu preserves every puzzle's saved progress
       cancelTimersAndReplay();
+      clearPendingSaveTimer();
+      pendingActiveSaveRef.current = null;
       setCanResumeFromMenuBtn(false);
       setBoard(seededBoard);
+      boardRef.current = seededBoard;
       setExitingAnims([]);
       setErrorPulse(null);
       setHintArrowId(null);
@@ -1078,6 +1254,11 @@ export default function App() {
       const targetKey = getPuzzleKey(targetDifficulty, safeLevel);
       const saved = prefs.savesByPuzzle[targetKey];
       if (saved && saved.clearedOrder.length < seededBoard.arrows.length) {
+        clearedOrderRef.current = saved.clearedOrder;
+        clearedIdsRef.current = new Set(saved.clearedOrder);
+        activeCellMapRef.current = buildCellMap(
+          seededBoard.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+        );
         setClearedOrder(saved.clearedOrder);
         setLivesRemaining(Math.max(1, saved.livesRemaining));
         setMistakes(saved.mistakes);
@@ -1085,6 +1266,9 @@ export default function App() {
         setAccumulatedMs(saved.elapsedMs);
         setElapsedMs(saved.elapsedMs);
       } else {
+        clearedOrderRef.current = [];
+        clearedIdsRef.current = new Set();
+        activeCellMapRef.current = buildCellMap(seededBoard.arrows);
         setClearedOrder([]);
         setLivesRemaining(MAX_LIVES);
         setMistakes(0);
@@ -1102,7 +1286,7 @@ export default function App() {
         },
       }));
     },
-    [resetBoardProgress, cancelTimersAndReplay, prefs.savesByPuzzle]
+    [resetBoardProgress, cancelTimersAndReplay, clearPendingSaveTimer, prefs.savesByPuzzle]
   );
 
   const handleNextLevel = useCallback(() => {
@@ -1146,6 +1330,8 @@ export default function App() {
       }
 
       cancelTimersAndReplay();
+      clearPendingSaveTimer();
+      pendingActiveSaveRef.current = null;
       setExitingAnims([]);
       setShowOriginalArt(false);
       setHintArrowId(null);
@@ -1155,6 +1341,7 @@ export default function App() {
         currentLevels[diff] ?? (prefs.statsByDifficulty[diff]?.lastCompletedLevel ?? 0) + 1;
       const newBoard = generatePuzzle(diff, targetLevel);
       setBoard(newBoard);
+      boardRef.current = newBoard;
       setCurrentLevel(targetLevel);
       setBoardTransform({ scale: 1, panX: 0, panY: 0 });
       setCanResumeFromMenuBtn(false);
@@ -1172,11 +1359,16 @@ export default function App() {
         targetSave.clearedOrder.length > 0 &&
         targetSave.clearedOrder.length < newBoard.arrows.length
       ) {
-        const arrowById = new Map<string, ArrowEntity>();
+        const nextArrowById = new Map<string, ArrowEntity>();
         for (const arrow of newBoard.arrows) {
-          arrowById.set(arrow.id, arrow);
+          nextArrowById.set(arrow.id, arrow);
         }
-        const validOrder = targetSave.clearedOrder.filter((id) => arrowById.has(id));
+        const validOrder = targetSave.clearedOrder.filter((id) => nextArrowById.has(id));
+        clearedOrderRef.current = validOrder;
+        clearedIdsRef.current = new Set(validOrder);
+        activeCellMapRef.current = buildCellMap(
+          newBoard.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
+        );
         setClearedOrder(validOrder);
         setMistakes(targetSave.mistakes);
         setHintsUsed(targetSave.hintsUsed);
@@ -1185,6 +1377,9 @@ export default function App() {
         setElapsedMs(targetSave.elapsedMs);
         setStartedAt(status === 'PLAYING' ? Date.now() : null);
       } else {
+        clearedOrderRef.current = [];
+        clearedIdsRef.current = new Set();
+        activeCellMapRef.current = buildCellMap(newBoard.arrows);
         setClearedOrder([]);
         setMistakes(0);
         setHintsUsed(0);
@@ -1266,17 +1461,20 @@ export default function App() {
       setHintArrowId(null);
 
       // Ray collision evaluated against real-time cell map (cleared in-flight arrows do not block)
-      const collision = findRayCollision(arrow, activeCellMapRef.current, board.cols, board.rows);
+      const cellMap = activeCellMapRef.current ?? buildCellMap(board.arrows);
+      activeCellMapRef.current = cellMap;
+      const collision = findRayCollision(arrow, cellMap, board.cols, board.rows);
 
       if (!collision) {
         clearedIdsRef.current.add(arrow.id);
         const nextOrder = [...clearedOrderRef.current, arrow.id];
         clearedOrderRef.current = nextOrder;
 
-        // Synchronously update cell map so subsequent fast taps while this arrow is in-flight immediately clear without blocking
-        activeCellMapRef.current = buildCellMap(
-          board.arrows.filter((a) => !clearedIdsRef.current.has(a.id))
-        );
+        // O(arrow.cells.length) incremental removal so subsequent fast taps clear without Map rebuild stalls
+        for (let i = 0; i < arrow.cells.length; i++) {
+          const cell = arrow.cells[i];
+          cellMap.delete(cell.r * 128 + cell.c);
+        }
 
         const nextCombo = comboStreakRef.current + 1;
         comboStreakRef.current = nextCombo;
@@ -1334,6 +1532,8 @@ export default function App() {
           setHeartShakeKey((k) => k + 1);
 
           if (nextLives === 0) {
+            clearPendingSaveTimer();
+            pendingActiveSaveRef.current = null;
             setAccumulatedMs(currentElapsed);
             accumulatedMsRef.current = currentElapsed;
             setStartedAt(null);
@@ -1400,7 +1600,12 @@ export default function App() {
     const currentRemaining = board.arrows.filter((a) => !clearedIdsRef.current.has(a.id));
     if (currentRemaining.length === 0) return;
 
-    const freeIds = getFreeArrowIds(currentRemaining, board.cols, board.rows, activeCellMapRef.current);
+    const freeIds = getFreeArrowIds(
+      currentRemaining,
+      board.cols,
+      board.rows,
+      activeCellMapRef.current ?? undefined
+    );
     if (freeIds.length === 0) return;
 
     const candidate = freeIds.find((id) => id !== hintArrowId) ?? freeIds[0];
@@ -1427,6 +1632,7 @@ export default function App() {
   ]);
 
   const remainingCount = board.arrows.length - clearedIds.size;
+  isZoomDisabledRef.current = remainingCount === 0 || showOriginalArt;
   const currentConfig = DIFFICULTY_CONFIGS[prefs.difficulty];
   const currentStats = prefs.statsByDifficulty[prefs.difficulty];
   const currentPuzzleSave =
@@ -1576,7 +1782,11 @@ export default function App() {
               {prefs.showTimer && (
                 <>
                   <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                  <span className="font-mono-tabular text-slate-700 dark:text-slate-300">{formatDuration(elapsedMs)}</span>
+                  <LiveElapsedTimer
+                    isRunning={status === 'PLAYING' && startedAt !== null}
+                    startedAt={startedAt}
+                    accumulatedMs={accumulatedMs}
+                  />
                 </>
               )}
               {prefs.showErrors && (
@@ -1661,6 +1871,7 @@ export default function App() {
                 containerRef={boardContainerRef}
                 transform={boardTransform}
                 onTransformChange={setBoardTransform}
+                onLiveTransformChange={handleLiveTransformChange}
                 onMaxZoomChange={setMaxZoom}
                 onArrowClick={handleArrowClick}
                 onExitComplete={handleExitComplete}
@@ -1677,6 +1888,7 @@ export default function App() {
 
               <div className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white/95 px-1 py-0.5 shadow-sm backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95">
                 <button
+                  ref={zoomOutBtnRef}
                   type="button"
                   onClick={() => handleZoomStep(1 / 1.35)}
                   disabled={boardTransform.scale <= 1.01 || remainingCount === 0 || showOriginalArt}
@@ -1687,12 +1899,14 @@ export default function App() {
                   <ZoomOut className="h-3.5 w-3.5" />
                 </button>
                 <span
+                  ref={zoomLabelRef}
                   aria-live="polite"
                   className="font-mono-tabular select-none px-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
                 >
                   {boardTransform.scale.toFixed(1)}×
                 </span>
                 <button
+                  ref={zoomInBtnRef}
                   type="button"
                   onClick={() => handleZoomStep(1.35)}
                   disabled={boardTransform.scale >= maxZoom - 0.05 || remainingCount === 0 || showOriginalArt}

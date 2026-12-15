@@ -63,6 +63,8 @@ export const DIR_DELTA: Record<Direction, { dc: number; dr: number }> = {
 };
 
 const ALL_DIRS: Direction[] = ['up', 'down', 'left', 'right'];
+const DIR_DX = [0, 0, -1, 1] as const;
+const DIR_DY = [-1, 1, 0, 0] as const;
 
 function coordKey(c: number, r: number): number {
   return r * 128 + c;
@@ -343,13 +345,18 @@ function generateCandidateBoard(
     }
   };
 
-  // Phase 1: Reverse-peeling placement using top-K selection (no full sort)
+  // Phase 1: Reverse-peeling placement using top-K selection (flat typed buffers, zero object churn)
   const TOP_K = 8;
-  const topPool: { c: number; r: number; dir: Direction; priority: number }[] = [];
+  const topC = new Int32Array(TOP_K);
+  const topR = new Int32Array(TOP_K);
+  const topD = new Int8Array(TOP_K);
+  const topP = new Float64Array(TOP_K);
+  let topLen = 0;
+  const rayIndices: number[] = [];
   let attemptsWithoutPlacement = 0;
 
   while (attemptsWithoutPlacement < 8) {
-    topPool.length = 0;
+    topLen = 0;
     let minTopPriority = -1e9;
     let writeEmpty = 0;
 
@@ -377,10 +384,11 @@ function generateCandidateBoard(
         watcherBonus += blockerCounts[watchers[w]] === 0 ? 5.2 : 1.5;
       }
 
+      const idx4 = idx * 4;
       for (let dIdx = 0; dIdx < 4; dIdx++) {
-        if (!rayClear[idx * 4 + dIdx]) continue;
-        const dir = ALL_DIRS[dIdx];
-        const { dc, dr } = DIR_DELTA[dir];
+        if (!rayClear[idx4 + dIdx]) continue;
+        const dc = DIR_DX[dIdx];
+        const dr = DIR_DY[dIdx];
 
         const fnc = c + dc;
         const fnr = r + dr;
@@ -397,37 +405,48 @@ function generateCandidateBoard(
         if (emptyDeg === 1) priority += 2.8;
         priority += rng() * 1.8;
 
-        if (topPool.length < TOP_K) {
-          topPool.push({ c, r, dir, priority });
-          if (topPool.length === TOP_K) {
-            minTopPriority = topPool[0].priority;
+        if (topLen < TOP_K) {
+          topC[topLen] = c;
+          topR[topLen] = r;
+          topD[topLen] = dIdx;
+          topP[topLen] = priority;
+          topLen += 1;
+          if (topLen === TOP_K) {
+            minTopPriority = topP[0];
             for (let t = 1; t < TOP_K; t++) {
-              if (topPool[t].priority < minTopPriority) minTopPriority = topPool[t].priority;
+              if (topP[t] < minTopPriority) minTopPriority = topP[t];
             }
           }
         } else if (priority > minTopPriority) {
           let minIdx = 0;
           for (let t = 1; t < TOP_K; t++) {
-            if (topPool[t].priority < topPool[minIdx].priority) minIdx = t;
+            if (topP[t] < topP[minIdx]) minIdx = t;
           }
-          topPool[minIdx] = { c, r, dir, priority };
-          minTopPriority = topPool[0].priority;
+          topC[minIdx] = c;
+          topR[minIdx] = r;
+          topD[minIdx] = dIdx;
+          topP[minIdx] = priority;
+          minTopPriority = topP[0];
           for (let t = 1; t < TOP_K; t++) {
-            if (topPool[t].priority < minTopPriority) minTopPriority = topPool[t].priority;
+            if (topP[t] < minTopPriority) minTopPriority = topP[t];
           }
         }
       }
     }
 
     emptyCount = writeEmpty;
-    if (topPool.length === 0) break;
+    if (topLen === 0) break;
 
-    const chosenHead = topPool[Math.floor(rng() * topPool.length)];
-    const { c: hc, r: hr, dir } = chosenHead;
-    const { dc: headDc, dr: headDr } = DIR_DELTA[dir];
+    const chosenPoolIdx = Math.floor(rng() * topLen);
+    const hc = topC[chosenPoolIdx];
+    const hr = topR[chosenPoolIdx];
+    const headDirIdx = topD[chosenPoolIdx];
+    const dir = ALL_DIRS[headDirIdx];
+    const headDc = DIR_DX[headDirIdx];
+    const headDr = DIR_DY[headDirIdx];
     const stamp = ++stampCounter;
 
-    const rayIndices: number[] = [];
+    rayIndices.length = 0;
     {
       let rc = hc + headDc;
       let rr = hr + headDr;
@@ -450,10 +469,16 @@ function generateCandidateBoard(
     let prevStepDr = -headDr;
 
     for (let step = 1; step < targetLen; step++) {
-      let bestOpt: { c: number; r: number; dc: number; dr: number; score: number } | null = null;
+      let hasBest = false;
+      let bestC = 0;
+      let bestR = 0;
+      let bestDc = 0;
+      let bestDr = 0;
+      let bestScore = 0;
 
       for (let nIdx = 0; nIdx < 4; nIdx++) {
-        const { dc, dr } = DIR_DELTA[ALL_DIRS[nIdx]];
+        const dc = DIR_DX[nIdx];
+        const dr = DIR_DY[nIdx];
         const nc = curC + dc;
         const nr = curR + dr;
         if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
@@ -483,9 +508,8 @@ function generateCandidateBoard(
         let emptyNeighbors = 0;
         let createsIsolatedCell = false;
         for (let cIdx = 0; cIdx < 4; cIdx++) {
-          const cd = DIR_DELTA[ALL_DIRS[cIdx]];
-          const xc = nc + cd.dc;
-          const xr = nr + cd.dr;
+          const xc = nc + DIR_DX[cIdx];
+          const xr = nr + DIR_DY[cIdx];
           if (xc >= 0 && xc < cols && xr >= 0 && xr < rows) {
             const xIdx = xr * cols + xc;
             if (owner[xIdx] === -1 && visitStamp[xIdx] !== stamp) {
@@ -510,18 +534,23 @@ function generateCandidateBoard(
 
         score += rng() * 1.2;
 
-        if (!bestOpt || score > bestOpt.score) {
-          bestOpt = { c: nc, r: nr, dc, dr, score };
+        if (!hasBest || score > bestScore) {
+          hasBest = true;
+          bestC = nc;
+          bestR = nr;
+          bestDc = dc;
+          bestDr = dr;
+          bestScore = score;
         }
       }
 
-      if (!bestOpt) break;
-      path.push({ c: bestOpt.c, r: bestOpt.r });
-      visitStamp[bestOpt.r * cols + bestOpt.c] = stamp;
-      prevStepDc = bestOpt.dc;
-      prevStepDr = bestOpt.dr;
-      curC = bestOpt.c;
-      curR = bestOpt.r;
+      if (!hasBest) break;
+      path.push({ c: bestC, r: bestR });
+      visitStamp[bestR * cols + bestC] = stamp;
+      prevStepDc = bestDc;
+      prevStepDr = bestDr;
+      curC = bestC;
+      curR = bestR;
     }
 
     if (path.length < 2) {
@@ -568,12 +597,13 @@ function generateCandidateBoard(
 
   const getWatchersOfCell = (c: number, r: number): number[] => {
     const watchers: number[] = [];
+    const rowBase = r * cols;
     for (let xc = c - 1; xc >= 0; xc--) {
-      const idx = r * cols + xc;
+      const idx = rowBase + xc;
       if (headDir[idx] === 3 && owner[idx] !== -1) watchers.push(owner[idx]);
     }
     for (let xc = c + 1; xc < cols; xc++) {
-      const idx = r * cols + xc;
+      const idx = rowBase + xc;
       if (headDir[idx] === 2 && owner[idx] !== -1) watchers.push(owner[idx]);
     }
     for (let xr = r - 1; xr >= 0; xr--) {
@@ -589,6 +619,11 @@ function generateCandidateBoard(
 
   let bfsStamp: number[] = new Array(arrows.length + 128).fill(0);
   let targetStamp: number[] = new Array(arrows.length + 128).fill(0);
+  const outgoingVer: number[] = new Array(arrows.length + 128).fill(0);
+  const outgoingAdj: number[][] = Array.from({ length: arrows.length + 128 }, () => []);
+  const edgeDedupeStamp: number[] = new Array(arrows.length + 128).fill(0);
+  let boardMutVer = 1;
+  let edgeDedupeCounter = 1;
   let bfsCounter = 1;
   let targetCounter = 1;
   const bfsQueue: number[] = [];
@@ -596,6 +631,9 @@ function generateCandidateBoard(
   const ensureStampCapacity = (len: number) => {
     while (bfsStamp.length < len) bfsStamp.push(0);
     while (targetStamp.length < len) targetStamp.push(0);
+    while (outgoingVer.length < len) outgoingVer.push(0);
+    while (outgoingAdj.length < len) outgoingAdj.push([]);
+    while (edgeDedupeStamp.length < len) edgeDedupeStamp.push(0);
   };
 
   const createsCycle = (
@@ -633,22 +671,34 @@ function generateCandidateBoard(
     let qHead = 0;
     while (qHead < bfsQueue.length) {
       const curIdx = bfsQueue[qHead++];
-      const cur = arrows[curIdx];
-      const h = cur.cells[cur.cells.length - 1];
-      const { dc, dr } = DIR_DELTA[cur.dir];
-      let rc = h.c + dc;
-      let rr = h.r + dr;
-      while (rc >= 0 && rc < cols && rr >= 0 && rr < rows) {
-        const occ = owner[rr * cols + rc];
-        if (occ !== -1 && occ !== curIdx && active[occ]) {
-          if (targetStamp[occ] === tStamp) return true;
-          if (bfsStamp[occ] !== vStamp) {
-            bfsStamp[occ] = vStamp;
-            bfsQueue.push(occ);
+      const adj = outgoingAdj[curIdx];
+      if (outgoingVer[curIdx] !== boardMutVer) {
+        adj.length = 0;
+        const cur = arrows[curIdx];
+        const h = cur.cells[cur.cells.length - 1];
+        const { dc, dr } = DIR_DELTA[cur.dir];
+        const dStamp = ++edgeDedupeCounter;
+        let rc = h.c + dc;
+        let rr = h.r + dr;
+        while (rc >= 0 && rc < cols && rr >= 0 && rr < rows) {
+          const occ = owner[rr * cols + rc];
+          if (occ !== -1 && occ !== curIdx && active[occ] && edgeDedupeStamp[occ] !== dStamp) {
+            edgeDedupeStamp[occ] = dStamp;
+            adj.push(occ);
           }
+          rc += dc;
+          rr += dr;
         }
-        rc += dc;
-        rr += dr;
+        outgoingVer[curIdx] = boardMutVer;
+      }
+
+      for (let k = 0; k < adj.length; k++) {
+        const occ = adj[k];
+        if (targetStamp[occ] === tStamp) return true;
+        if (bfsStamp[occ] !== vStamp) {
+          bfsStamp[occ] = vStamp;
+          bfsQueue.push(occ);
+        }
       }
     }
     return false;
@@ -663,6 +713,7 @@ function generateCandidateBoard(
     for (const cell of a.cells) {
       owner[cell.r * cols + cell.c] = -1;
     }
+    boardMutVer += 1;
   };
 
   const trySpawnArrowAt = (c: number, r: number, preferredLen: number): boolean => {
@@ -779,6 +830,7 @@ function generateCandidateBoard(
           owner[cell.r * cols + cell.c] = newIdx;
         }
         headDir[r * cols + c] = ALL_DIRS.indexOf(dir);
+        boardMutVer += 1;
         return true;
       }
     }
@@ -832,6 +884,7 @@ function generateCandidateBoard(
         if (bestCand) {
           a.cells.unshift({ c: bestCand.c, r: bestCand.r });
           owner[bestCand.r * cols + bestCand.c] = i;
+          boardMutVer += 1;
           changed = true;
         }
       }
@@ -879,6 +932,7 @@ function generateCandidateBoard(
             a.cells.splice(k + 1, 0, { c: e1c, r: e1r }, { c: e2c, r: e2r });
             owner[idx1] = i;
             owner[idx2] = i;
+            boardMutVer += 1;
             spliced = true;
             changed = true;
             break;
@@ -937,6 +991,7 @@ function generateCandidateBoard(
         owner[savedCells[k].r * cols + savedCells[k].c] = -1;
       }
       a.cells = frontCells;
+      boardMutVer += 1;
 
       let splitWorked = false;
       for (const dir of ALL_DIRS) {
@@ -971,6 +1026,7 @@ function generateCandidateBoard(
             owner[bc.r * cols + bc.c] = newIdx;
           }
           headDir[backHead.r * cols + backHead.c] = ALL_DIRS.indexOf(dir);
+          boardMutVer += 1;
           splitWorked = true;
           break;
         }
@@ -984,6 +1040,7 @@ function generateCandidateBoard(
       for (const c of savedCells) {
         owner[c.r * cols + c.c] = aIdx;
       }
+      boardMutVer += 1;
     }
     return false;
   };
@@ -1143,3 +1200,22 @@ export function generatePuzzle(difficulty: DifficultyId, level = 1): PuzzleBoard
   generatedBoardCache.set(cacheKey, result);
   return result;
 }
+
+export function hasCachedGeneratedBoard(difficulty: DifficultyId, level = 1): boolean {
+  const safeLevel = Math.max(1, Math.floor(level));
+  return generatedBoardCache.has(`${difficulty}:${safeLevel}`);
+}
+
+export function cacheGeneratedBoard(board: PuzzleBoard): void {
+  const cacheKey = `${board.difficulty}:${Math.max(1, Math.floor(board.level))}`;
+  if (generatedBoardCache.has(cacheKey)) {
+    generatedBoardCache.delete(cacheKey);
+  } else if (generatedBoardCache.size >= MAX_CACHED_BOARDS) {
+    const oldestKey = generatedBoardCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      generatedBoardCache.delete(oldestKey);
+    }
+  }
+  generatedBoardCache.set(cacheKey, board);
+}
+
