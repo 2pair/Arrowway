@@ -31,6 +31,7 @@ import {
   computeFullArtBounds,
   computeMosaicPixelDelayMs,
   deriveSeedUint32,
+  fetchRandomProviderArtwork,
   getCachedPuzzleArtwork,
   hasCachedPuzzleArtwork,
   hydratePersistedArtCache,
@@ -64,6 +65,7 @@ import {
   drawMosaicCellsToCanvas,
   drawMosaicGridToCanvas,
 } from '../src/utils/mosaicCanvas';
+import { SoundEngine } from '../src/utils/sound';
 
 test('all difficulty boards generate valid, contiguous, deterministic, 100%-solvable mazes', () => {
   for (const diff of DIFFICULTY_ORDER) {
@@ -1346,6 +1348,7 @@ function installArtFetchAndDomMocks(options?: {
 
   globals.Image = class MockImage {
     crossOrigin = '';
+    referrerPolicy = '';
     decoding = '';
     naturalWidth = 800;
     naturalHeight = 1000;
@@ -1449,6 +1452,7 @@ function installArtFetchAndDomMocks(options?: {
   }) as typeof fetch;
 
   return {
+    lsMap,
     idbRows,
     fetchLog,
     restore: () => {
@@ -1721,7 +1725,214 @@ test('incremental cellMap deletion matches full buildCellMap across full Apex so
   assert.equal(incrementalMap.size, 0);
 });
 
+test('Chicago artwork loads for secret debug menu and puzzles with durable cache and image candidates', async () => {
+  resetArtCacheStateForTest();
+  const loadedImageUrls: string[] = [];
+  const env = installArtFetchAndDomMocks({
+    onImageLoadUrl: (url) => loadedImageUrls.push(url),
+  });
 
+  try {
+    // 1. Secret debug menu: random Chicago artwork fetch
+    const secretResult = await fetchRandomProviderArtwork('artic');
+    assert.equal(secretResult.provider, 'artic');
+    assert.ok(secretResult.totalAvailable > 0);
+    assert.ok(secretResult.imageId.length > 0);
+    assert.ok(secretResult.imageUrl.includes('www.artic.edu/iiif/2/'));
+    assert.ok(secretResult.corsImageUrl.includes('www.artic.edu/iiif/2/'));
+    assert.ok(secretResult.title.length > 0);
+    assert.ok(isSafeArtworkUrl(secretResult.artworkUrl));
 
+    // 2. Puzzle loading: classic:1 (Nice Level 1) selects Chicago canonically
+    const classic1 = generatePuzzle('classic', 1);
+    const art = await loadPuzzleArtwork(classic1);
+    assert.equal(art.provider, 'artic');
+    assert.equal(art.cols, 14);
+    assert.equal(art.rows, 24);
+    assert.equal(art.cellColors.length, 14 * 24);
+    assert.ok(art.imageUrl.includes('www.artic.edu/iiif/2/'));
+    assert.ok(Object.keys(art.arrowColorsLight).length > 0);
+    assert.ok(Object.keys(art.arrowColorsDark).length > 0);
 
+    // Verify image was loaded with anonymous CORS and cached in IndexedDB
+    assert.ok(loadedImageUrls.some((u) => u.includes('artic.edu/iiif/2')));
+    assert.ok(getCachedPuzzleArtwork(classic1), 'Chicago artwork should be in memory cache');
+    assert.ok(env.idbRows.size >= 1, 'Chicago artwork should be in IndexedDB');
+  } finally {
+    env.restore();
+  }
+});
+
+test('Chicago pagination heals stale legacy totals (>650) and out-of-bounds page requests', async () => {
+  resetArtCacheStateForTest();
+  const env = installArtFetchAndDomMocks();
+
+  try {
+    // Simulate legacy storage containing stale total 1945 from prior version
+    env.lsMap.set('arrowway_art_totals_v4', JSON.stringify({ artic: 1945, cleveland: 486, met: 76 }));
+    env.lsMap.set('arrowway_art_totals_v5', JSON.stringify({ artic: 1945, cleveland: 486, met: 76 }));
+
+    // Calling fetchRandomProviderArtwork should not throw or fail; it should sanitize the total and succeed
+    const res = await fetchRandomProviderArtwork('artic');
+    assert.equal(res.provider, 'artic');
+    assert.ok(res.totalAvailable <= 650, 'total count should be refreshed from live API, ignoring >650 legacy value');
+    assert.ok(res.imageId.length > 0);
+
+    // Puzzle classic:1 (Nice Level 1) also loads cleanly despite legacy storage
+    const classic1 = generatePuzzle('classic', 1);
+    const art = await loadPuzzleArtwork(classic1);
+    assert.equal(art.provider, 'artic');
+    assert.ok(art.cellColors.length === 14 * 24);
+  } finally {
+    env.restore();
+  }
+});
+
+test('SoundEngine recovers cleanly from PWA interrupted, wedged, and closed AudioContexts', async () => {
+  const globals = globalThis as unknown as {
+    window?: {
+      AudioContext?: unknown;
+      addEventListener?: (...args: unknown[]) => void;
+    };
+  };
+  const origWindow = globals.window;
+
+  const createdContexts: Array<{
+    state: string;
+    oscStarts: number;
+    resumeCalls: number;
+    closed: boolean;
+    failResume?: boolean;
+    onstatechange: (() => void) | null;
+  }> = [];
+
+  let nextContextShouldFailResume = false;
+
+  class FakeAudioContext {
+    state: string = 'suspended';
+    currentTime = 1.0;
+    destination = {};
+    onstatechange: (() => void) | null = null;
+    oscStarts = 0;
+    resumeCalls = 0;
+    closed = false;
+    failResume = nextContextShouldFailResume;
+
+    constructor() {
+      createdContexts.push(this);
+    }
+
+    async resume() {
+      this.resumeCalls++;
+      if (this.failResume) {
+        return;
+      }
+      this.state = 'running';
+      this.onstatechange?.();
+    }
+
+    async close() {
+      this.closed = true;
+      this.state = 'closed';
+      this.onstatechange?.();
+    }
+
+    createBuffer() {
+      return {};
+    }
+
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null as (() => void) | null,
+        connect() {},
+        disconnect() {},
+        start() {},
+      };
+    }
+
+    createOscillator() {
+      const ctxRef = this;
+      return {
+        type: 'sine',
+        onended: null as (() => void) | null,
+        frequency: {
+          setValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+        disconnect() {},
+        start() {
+          if (ctxRef.state === 'closed') {
+            throw new Error('Cannot start on closed AudioContext');
+          }
+          ctxRef.oscStarts++;
+        },
+        stop() {},
+      };
+    }
+
+    createGain() {
+      return {
+        gain: {
+          setValueAtTime() {},
+          linearRampToValueAtTime() {},
+          exponentialRampToValueAtTime() {},
+        },
+        connect() {},
+        disconnect() {},
+      };
+    }
+  }
+
+  globals.window = {
+    AudioContext: FakeAudioContext,
+    addEventListener: () => {},
+  };
+
+  try {
+    const engine = new SoundEngine();
+    engine.setEnabled(true);
+
+    // 1. First tap resumes suspended context and plays oscillator
+    engine.playEscape(0);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(createdContexts.length, 1);
+    assert.equal(createdContexts[0].resumeCalls, 1);
+    assert.equal(createdContexts[0].oscStarts, 1);
+
+    // 2. Simulate iOS PWA backgrounding setting AudioContext.state to 'interrupted'
+    createdContexts[0].state = 'interrupted';
+    createdContexts[0].onstatechange?.();
+    engine.playBlockedError();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(createdContexts[0].resumeCalls, 2, 'must resume interrupted AudioContext');
+    assert.equal(createdContexts[0].oscStarts, 3, 'both blocked error oscillators should play once resumed');
+
+    // 3. Simulate wedged AudioContext in 'interrupted' where resume() fails to transition to running
+    createdContexts[0].state = 'interrupted';
+    createdContexts[0].failResume = true;
+    nextContextShouldFailResume = false;
+    engine.playEscape(1);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(createdContexts.length, 2, 'should discard wedged context and create a fresh AudioContext');
+    assert.equal(createdContexts[0].closed, true);
+    assert.equal(createdContexts[1].state, 'running');
+    assert.equal(createdContexts[1].oscStarts, 1);
+
+    // 4. Simulate OS closing AudioContext completely
+    createdContexts[1].state = 'closed';
+    createdContexts[1].onstatechange?.();
+    engine.playVictory();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(createdContexts.length, 3, 'should recreate AudioContext after OS closes previous one');
+    assert.equal(createdContexts[2].oscStarts, 4, 'all 4 victory notes should play on fresh context');
+  } finally {
+    if (origWindow === undefined) {
+      delete globals.window;
+    } else {
+      globals.window = origWindow;
+    }
+  }
+});
 

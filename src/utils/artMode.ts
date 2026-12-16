@@ -80,7 +80,7 @@ const ARTIC_API_BASE = 'https://api.artic.edu/api/v1';
 const DEFAULT_IIIF_BASE = 'https://www.artic.edu/iiif/2';
 const DEFAULT_WEBSITE_BASE = 'https://www.artic.edu';
 
-const PROVIDER_TOTALS_STORAGE_KEY = 'arrowway_art_totals_v4';
+const PROVIDER_TOTALS_STORAGE_KEY = 'arrowway_art_totals_v5';
 const MET_DEPT_TOTALS_STORAGE_KEY = 'arrowway_met_dept_totals_v1';
 const ART_DB_NAME = 'arrowway_art_db';
 const ART_DB_VERSION = 2;
@@ -266,7 +266,13 @@ async function fetchWithTimeout(
   callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
-    return await fetch(url, { signal: controller.signal });
+    return await fetch(url, {
+      signal: controller.signal,
+      referrerPolicy: 'no-referrer',
+      headers: {
+        Accept: 'application/json, image/*, */*',
+      },
+    });
   } catch (err) {
     if (timedOut && !callerSignal?.aborted) {
       throw new Error(`Request timed out: ${url}`);
@@ -417,7 +423,9 @@ export function computeMosaicPixelDelayMs(cellIndex: number, cellCount: number):
 function readStoredProviderTotals(): Partial<Record<ArtProviderId, number>> {
   if (typeof localStorage === 'undefined') return {};
   try {
-    const raw = localStorage.getItem(PROVIDER_TOTALS_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(PROVIDER_TOTALS_STORAGE_KEY) ||
+      localStorage.getItem('arrowway_art_totals_v4');
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object') return {};
@@ -425,6 +433,10 @@ function readStoredProviderTotals(): Partial<Record<ArtProviderId, number>> {
     for (const id of ART_PROVIDERS) {
       const val = (parsed as Record<string, unknown>)[id];
       if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        // Sanitize Artic count: currently ~513 on-view public-domain paintings; discard stale legacy values > 650
+        if (id === 'artic' && val > 650) {
+          continue;
+        }
         result[id] = Math.floor(val);
       }
     }
@@ -436,11 +448,20 @@ function readStoredProviderTotals(): Partial<Record<ArtProviderId, number>> {
 
 export function getSavedProviderTotal(provider: ArtProviderId): number | null {
   const mem = cachedProviderTotals[provider];
-  if (typeof mem === 'number' && mem > 0) return mem;
+  if (typeof mem === 'number' && mem > 0) {
+    if (provider === 'artic' && mem > 650) {
+      delete cachedProviderTotals.artic;
+    } else {
+      return mem;
+    }
+  }
 
   const stored = readStoredProviderTotals();
   const val = stored[provider];
   if (typeof val === 'number' && val > 0) {
+    if (provider === 'artic' && val > 650) {
+      return null;
+    }
     cachedProviderTotals[provider] = val;
     return val;
   }
@@ -662,7 +683,7 @@ async function fetchTotalForProvider(
   }
 
   const existing = getSavedProviderTotal(provider);
-  if (existing !== null) {
+  if (existing !== null && (provider !== 'artic' || existing <= 650)) {
     if (provider === 'met' && !getSavedMetDeptTotals()) {
       const totals = await fetchMetDeptTotals(signal);
       return totals.total;
@@ -673,11 +694,13 @@ async function fetchTotalForProvider(
   if (provider === 'artic') {
     const res = await fetchWithTimeout(buildArticSearchUrl(1), signal);
     if (!res.ok) {
+      if (existing !== null) return existing;
       throw new Error(`Artic count request failed (${res.status})`);
     }
     const json = (await res.json()) as ArticSearchResponse;
     const total = json.pagination?.total;
     if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) {
+      if (existing !== null) return existing;
       throw new Error('Artic response missing total count');
     }
     return saveProviderTotal('artic', total);
@@ -750,13 +773,16 @@ async function fetchRecordAtIndex(
   knownTotal?: number
 ): Promise<FetchedProviderRecord | null> {
   if (provider === 'artic') {
-    const safeIndex = Math.max(0, Math.floor(index));
+    let effectiveTotal = knownTotal ?? getSavedProviderTotal('artic') ?? 513;
+    if (effectiveTotal > 650) {
+      effectiveTotal = 513;
+    }
+    const safeIndex = Math.max(0, Math.floor(index)) % effectiveTotal;
     let sortOrder: 'asc' | 'desc' = 'asc';
     let page = safeIndex + 1;
     if (safeIndex >= 1000) {
-      const totalForCalc = knownTotal ?? getSavedProviderTotal('artic') ?? 513;
       sortOrder = 'desc';
-      const reversePage = Math.max(1, totalForCalc - safeIndex);
+      const reversePage = Math.max(1, effectiveTotal - safeIndex);
       page = reversePage <= 1000 ? reversePage : ((reversePage - 1) % 1000) + 1;
     }
 
@@ -765,15 +791,26 @@ async function fetchRecordAtIndex(
       throw new Error(`Artic search failed (${res.status})`);
     }
     const json = (await res.json()) as ArticSearchResponse;
-    if (getSavedProviderTotal('artic') === null && typeof json.pagination?.total === 'number' && json.pagination.total > 0) {
-      saveProviderTotal('artic', json.pagination.total);
+    const liveTotal = json.pagination?.total;
+    if (typeof liveTotal === 'number' && liveTotal > 0) {
+      saveProviderTotal('artic', liveTotal);
+      effectiveTotal = liveTotal;
     }
-    const rec = json.data?.[0];
+    let rec = json.data?.[0];
+    if ((!rec || !rec.image_id) && typeof liveTotal === 'number' && liveTotal > 0 && page > liveTotal) {
+      const wrappedPage = (safeIndex % liveTotal) + 1;
+      const retryRes = await fetchWithTimeout(buildArticSearchUrl(wrappedPage, 'asc'), signal);
+      if (retryRes.ok) {
+        const retryJson = (await retryRes.json()) as ArticSearchResponse;
+        rec = retryJson.data?.[0];
+      }
+    }
     if (!rec || !rec.image_id) return null;
     const iiifBase = (json.config?.iiif_url || DEFAULT_IIIF_BASE).replace(/\/+$/, '');
     const websiteBase = (json.config?.website_url || DEFAULT_WEBSITE_BASE).replace(/\/+$/, '');
     const url843 = `${iiifBase}/${rec.image_id}/full/843,/0/default.jpg`;
     const url600 = `${iiifBase}/${rec.image_id}/full/600,/0/default.jpg`;
+    const url400 = `${iiifBase}/${rec.image_id}/full/400,/0/default.jpg`;
     const artworkUrl = `${websiteBase}/artworks/${rec.id}`;
     return {
       id: rec.id,
@@ -784,7 +821,7 @@ async function fetchRecordAtIndex(
       dateDisplay: rec.date_display?.trim() || '',
       artworkUrl: isSafeArtworkUrl(artworkUrl) ? artworkUrl : 'https://www.artic.edu',
       imageUrl: url843,
-      corsCandidateUrls: [url843, url600],
+      corsCandidateUrls: [url843, url600, url400],
     };
   }
 
@@ -864,6 +901,7 @@ function loadCorsImage(
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
     img.decoding = 'async';
 
     let settled = false;

@@ -27,7 +27,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
             <Download className="h-4 w-4 text-slate-900 dark:text-slate-100" />
             <div>
               <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Install App</div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Add Arrowway to your home screen for offline play</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Add saetas to your home screen for offline play</div>
             </div>
           </div>
           <span className="font-mono-tabular text-xs font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
@@ -62,7 +62,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
               <Download className="h-4 w-4 text-slate-900 dark:text-slate-100" />
               <div>
                 <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">Install App</div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">Add Arrowway to your iPhone or iPad Home Screen</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Add saetas to your iPhone or iPad Home Screen</div>
               </div>
             </div>
             <span className="font-mono-tabular text-xs font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
@@ -91,7 +91,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'c
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100">
               <Share className="h-5 w-5" />
             </div>
-            <h3 id="ios-install-title" className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+            <h3 id="ios-install-title" className="font-display text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Install on iPhone / iPad
             </h3>
           </div>

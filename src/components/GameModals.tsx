@@ -74,7 +74,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
             {isVictory ? <CheckCircle2 className="h-6 w-6" /> : <HeartCrack className="h-6 w-6" />}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id="game-modal-title" className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <h2 id="game-modal-title" className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               {isVictory ? (isPerfect ? `Level ${level} · Clean Sweep` : `Level ${level} Cleared`) : 'Out of Lives'}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">

@@ -148,7 +148,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           <div>
             <h2
               id="options-modal-title"
-              className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              className="font-display text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
             >
               <span
                 onClick={handleSecretWordClick}
@@ -413,10 +413,18 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+                <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
                   <img
                     src={secretResult.imageUrl}
                     alt={secretResult.title}
+                    referrerPolicy="no-referrer"
+                    crossOrigin="anonymous"
+                    onError={(e) => {
+                      const target = e.currentTarget;
+                      if (secretResult.corsImageUrl && target.src !== secretResult.corsImageUrl) {
+                        target.src = secretResult.corsImageUrl;
+                      }
+                    }}
                     className="max-h-52 w-full bg-slate-100 object-contain dark:bg-slate-950"
                   />
                   <div className="px-3 py-2 text-xs">
@@ -501,12 +509,12 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
           <span>Open source · GNU AGPL-3.0</span>
           <a
-            href="https://github.com/2pair/Arrowway"
+            href="https://github.com/2pair/Saetas"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 transition-colors hover:text-slate-900 hover:decoration-slate-900 dark:text-slate-300 dark:decoration-slate-600 dark:hover:text-white dark:hover:decoration-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
           >
-            <span>github.com/2pair/Arrowway</span>
+            <span>github.com/2pair/Saetas</span>
             <ExternalLink className="h-3 w-3" />
           </a>
         </div>

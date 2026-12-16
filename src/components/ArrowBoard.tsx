@@ -565,6 +565,8 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
 
   // Live gesture transform state decoupled from React commit rate for 60/120fps pan & zoom
   const liveTransformRef = useRef<BoardViewportTransform>(transform);
+  const lastPropTransformRef = useRef<BoardViewportTransform>(transform);
+  const gestureDirtyRef = useRef<boolean>(false);
   const gestureRafRef = useRef<number | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
   const cachedBoardRectRef = useRef<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -970,7 +972,18 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
 
   // Sync external transform prop updates (buttons, level switch, victory zoom reset)
   useLayoutEffect(() => {
-    applyTransformToDom(transform, true);
+    const isExternalPropChange = lastPropTransformRef.current !== transform;
+    lastPropTransformRef.current = transform;
+    if (isExternalPropChange) {
+      if (wheelCommitTimerRef.current !== null && transform !== liveTransformRef.current) {
+        window.clearTimeout(wheelCommitTimerRef.current);
+        wheelCommitTimerRef.current = null;
+      }
+      gestureDirtyRef.current = false;
+      applyTransformToDom(transform, true);
+    } else {
+      applyTransformToDom(liveTransformRef.current, true);
+    }
   }, [transform, applyTransformToDom, containerSize.width, containerSize.height]);
 
   // Redraw mosaic when cleared cells / art / board change, and ensure persistent fade loop if needed
@@ -997,6 +1010,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       window.clearTimeout(wheelCommitTimerRef.current);
       wheelCommitTimerRef.current = null;
     }
+    gestureDirtyRef.current = false;
     const latest = liveTransformRef.current;
     onTransformChange((prev) =>
       Math.abs(prev.scale - latest.scale) < 1e-4 &&
@@ -1010,6 +1024,9 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
   const applyGestureTransform = useCallback(
     (nextTransform: BoardViewportTransform, immediateStateCommit = false) => {
       liveTransformRef.current = nextTransform;
+      if (!immediateStateCommit) {
+        gestureDirtyRef.current = true;
+      }
       onLiveTransformChange?.(nextTransform);
       scheduleGestureDomFlush();
       if (immediateStateCommit) {
@@ -1162,6 +1179,12 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
     const rect = refreshBoardRect();
     if (!rect) return;
 
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture failures
+    }
+
     activePointersRef.current.set(e.pointerId, {
       id: e.pointerId,
       pointerType: e.pointerType,
@@ -1296,7 +1319,7 @@ export const ArrowBoard: React.FC<ArrowBoardProps> = ({
       pinchStateRef.current = null;
     }
 
-    if (ptr?.isDragOrPinch && activePointersRef.current.size === 0) {
+    if ((ptr?.isDragOrPinch || gestureDirtyRef.current) && activePointersRef.current.size === 0) {
       commitLiveTransformToState();
     }
 

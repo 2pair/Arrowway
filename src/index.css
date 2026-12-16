@@ -3,7 +3,7 @@
 
 @layer base {
   :root {
-    --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
+    --font-display: 'Inter Tight', system-ui, -apple-system, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
@@ -56,6 +56,22 @@
 
 .font-display {
   font-family: var(--font-display);
+}
+
+.game-header-title {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-style: normal;
+  font-size: 1.375rem;
+  line-height: 1;
+  letter-spacing: 0.070em;
+  text-transform: lowercase;
+}
+
+@media (min-width: 640px) {
+  .game-header-title {
+    font-size: 1.5rem;
+  }
 }
 
 .font-mono-tabular {

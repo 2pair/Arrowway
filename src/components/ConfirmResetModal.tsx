@@ -39,7 +39,7 @@ export const ConfirmResetModal: React.FC<ConfirmResetModalProps> = ({
           <div>
             <h2
               id="confirm-reset-title"
-              className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              className="font-display text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100"
             >
               Reset {diffLabel} · Level {level}?
             </h2>

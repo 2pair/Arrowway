@@ -32,7 +32,7 @@ export const DifficultyModal: React.FC<DifficultyModalProps> = ({
           <div>
             <h2
               id="difficulty-modal-title"
-              className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              className="font-display text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100"
             >
               Difficulty
             </h2>

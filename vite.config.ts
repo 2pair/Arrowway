@@ -59,8 +59,8 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'icon.svg', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: base,
-          name: 'Arrowway',
-          short_name: 'Arrowway',
+          name: 'saetas',
+          short_name: 'saetas',
           description: 'A procedural arrow maze puzzle game where clear arrows snake off the screen and blocked arrows recoil on impact.',
           theme_color: '#FFFFFF',
           background_color: '#EEF1F5',
@@ -141,7 +141,7 @@ export default defineConfig(() => {
                 signal: AbortSignal.timeout(12000),
                 headers: {
                   Accept: 'application/json',
-                  'User-Agent': 'Arrowway-Build/1.0',
+                  'User-Agent': 'Saetas-Build/1.0',
                 },
               });
               if (!res.ok) {

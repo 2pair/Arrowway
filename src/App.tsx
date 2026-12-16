@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FastForward,
   Heart,
@@ -168,7 +168,11 @@ export default function App() {
   const replayTargetOrderRef = useRef<string[] | null>(null);
   const lastOpenedPuzzleKeyRef = useRef<string | null>(null);
   const boardTransformRef = useRef<BoardViewportTransform>(boardTransform);
-  boardTransformRef.current = boardTransform;
+  const lastCommittedTransformRef = useRef<BoardViewportTransform>(boardTransform);
+  if (lastCommittedTransformRef.current !== boardTransform) {
+    lastCommittedTransformRef.current = boardTransform;
+    boardTransformRef.current = boardTransform;
+  }
   const maxZoomRef = useRef<number>(maxZoom);
   maxZoomRef.current = maxZoom;
   const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -1183,19 +1187,26 @@ export default function App() {
     prefs.savesByPuzzle,
   ]);
 
-  const handleLiveTransformChange = useCallback((next: BoardViewportTransform) => {
-    boardTransformRef.current = next;
+  const syncZoomUiDom = useCallback((scale: number) => {
     if (zoomLabelRef.current) {
-      zoomLabelRef.current.textContent = `${next.scale.toFixed(1)}×`;
+      zoomLabelRef.current.textContent = `${scale.toFixed(1)}×`;
     }
     const disabledByState = isZoomDisabledRef.current;
     if (zoomOutBtnRef.current) {
-      zoomOutBtnRef.current.disabled = disabledByState || next.scale <= 1.01;
+      zoomOutBtnRef.current.disabled = disabledByState || scale <= 1.01;
     }
     if (zoomInBtnRef.current) {
-      zoomInBtnRef.current.disabled = disabledByState || next.scale >= maxZoomRef.current - 0.05;
+      zoomInBtnRef.current.disabled = disabledByState || scale >= maxZoomRef.current - 0.05;
     }
   }, []);
+
+  const handleLiveTransformChange = useCallback(
+    (next: BoardViewportTransform) => {
+      boardTransformRef.current = next;
+      syncZoomUiDom(next.scale);
+    },
+    [syncZoomUiDom]
+  );
 
   const handleZoomStep = useCallback(
     (factor: number) => {
@@ -1220,9 +1231,10 @@ export default function App() {
         vb
       );
       boardTransformRef.current = next;
+      syncZoomUiDom(next.scale);
       setBoardTransform(next);
     },
-    [board.cols, board.rows]
+    [board.cols, board.rows, syncZoomUiDom]
   );
 
   const goToLevel = useCallback(
@@ -1423,6 +1435,11 @@ export default function App() {
   }, []);
 
   const handleToggleSound = useCallback(() => {
+    const nextEnabled = !prefsRef.current.soundEnabled;
+    soundEngine.setEnabled(nextEnabled);
+    if (nextEnabled) {
+      void soundEngine.unlock();
+    }
     setPrefs((prev) => ({ ...prev, soundEnabled: !prev.soundEnabled }));
   }, []);
 
@@ -1633,6 +1650,10 @@ export default function App() {
 
   const remainingCount = board.arrows.length - clearedIds.size;
   isZoomDisabledRef.current = remainingCount === 0 || showOriginalArt;
+
+  useLayoutEffect(() => {
+    syncZoomUiDom(boardTransformRef.current.scale);
+  }, [status, boardTransform, maxZoom, remainingCount, showOriginalArt, syncZoomUiDom]);
   const currentConfig = DIFFICULTY_CONFIGS[prefs.difficulty];
   const currentStats = prefs.statsByDifficulty[prefs.difficulty];
   const currentPuzzleSave =
@@ -1691,8 +1712,8 @@ export default function App() {
             isStandalonePWA ? 'pt-0 pb-2 sm:pb-2.5' : 'py-2 sm:py-2.5'
           }`}
         >
-          <span className="font-display text-xl font-bold tracking-tight whitespace-nowrap shrink-0">
-            Arrowway
+          <span className="game-header-title whitespace-nowrap shrink-0">
+            saetas
           </span>
 
           <div className="font-mono-tabular hidden items-center gap-2 text-xs text-slate-500 dark:text-slate-400 sm:flex">
@@ -1891,7 +1912,7 @@ export default function App() {
                   ref={zoomOutBtnRef}
                   type="button"
                   onClick={() => handleZoomStep(1 / 1.35)}
-                  disabled={boardTransform.scale <= 1.01 || remainingCount === 0 || showOriginalArt}
+                  disabled={boardTransformRef.current.scale <= 1.01 || remainingCount === 0 || showOriginalArt}
                   aria-label="Zoom out"
                   title="Zoom out"
                   className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
@@ -1902,14 +1923,12 @@ export default function App() {
                   ref={zoomLabelRef}
                   aria-live="polite"
                   className="font-mono-tabular select-none px-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
-                >
-                  {boardTransform.scale.toFixed(1)}×
-                </span>
+                />
                 <button
                   ref={zoomInBtnRef}
                   type="button"
                   onClick={() => handleZoomStep(1.35)}
-                  disabled={boardTransform.scale >= maxZoom - 0.05 || remainingCount === 0 || showOriginalArt}
+                  disabled={boardTransformRef.current.scale >= maxZoom - 0.05 || remainingCount === 0 || showOriginalArt}
                   aria-label="Zoom in"
                   title="Zoom in (or pinch / scroll)"
                   className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"

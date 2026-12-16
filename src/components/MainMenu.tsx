@@ -263,7 +263,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           <div className="flex flex-1 min-w-0 flex-col justify-between">
             <div>
               <div className="flex items-center justify-between gap-3">
-                <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
                   {cfg.label} · Level {level}
                 </h1>
                 <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
