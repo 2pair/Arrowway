@@ -418,7 +418,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     src={secretResult.imageUrl}
                     alt={secretResult.title}
                     referrerPolicy="no-referrer"
-                    crossOrigin="anonymous"
                     onError={(e) => {
                       const target = e.currentTarget;
                       if (secretResult.corsImageUrl && target.src !== secretResult.corsImageUrl) {

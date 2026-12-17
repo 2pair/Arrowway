@@ -248,6 +248,38 @@ function enqueueCacheWrite(task: () => Promise<void>): Promise<void> {
   return run;
 }
 
+async function fetchArticWithTimeout(
+  url: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = ART_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (callerSignal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onCallerAbort = () => controller.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+  try {
+    return await fetch(url, {
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut && !callerSignal?.aborted) {
+      throw new Error(`Request timed out: ${url}`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
+}
+
 async function fetchWithTimeout(
   url: string,
   callerSignal?: AbortSignal,
@@ -692,7 +724,7 @@ async function fetchTotalForProvider(
   }
 
   if (provider === 'artic') {
-    const res = await fetchWithTimeout(buildArticSearchUrl(1), signal);
+    const res = await fetchArticWithTimeout(buildArticSearchUrl(1), signal);
     if (!res.ok) {
       if (existing !== null) return existing;
       throw new Error(`Artic count request failed (${res.status})`);
@@ -786,7 +818,7 @@ async function fetchRecordAtIndex(
       page = reversePage <= 1000 ? reversePage : ((reversePage - 1) % 1000) + 1;
     }
 
-    const res = await fetchWithTimeout(buildArticSearchUrl(page, sortOrder), signal);
+    const res = await fetchArticWithTimeout(buildArticSearchUrl(page, sortOrder), signal);
     if (!res.ok) {
       throw new Error(`Artic search failed (${res.status})`);
     }
@@ -799,7 +831,7 @@ async function fetchRecordAtIndex(
     let rec = json.data?.[0];
     if ((!rec || !rec.image_id) && typeof liveTotal === 'number' && liveTotal > 0 && page > liveTotal) {
       const wrappedPage = (safeIndex % liveTotal) + 1;
-      const retryRes = await fetchWithTimeout(buildArticSearchUrl(wrappedPage, 'asc'), signal);
+      const retryRes = await fetchArticWithTimeout(buildArticSearchUrl(wrappedPage, 'asc'), signal);
       if (retryRes.ok) {
         const retryJson = (await retryRes.json()) as ArticSearchResponse;
         rec = retryJson.data?.[0];
