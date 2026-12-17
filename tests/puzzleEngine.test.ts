@@ -1788,6 +1788,75 @@ test('Chicago pagination heals stale legacy totals (>650) and out-of-bounds page
   }
 });
 
+test('per-level seed, PRNG, and artwork selection are deterministic across private and cached browser sessions', async () => {
+  const origRandom = Math.random;
+  const origDateNow = Date.now;
+  let tick = 0;
+
+  try {
+    // Scramble Math.random and Date.now to verify zero hidden dependence in seeds or PRNG
+    Math.random = () => {
+      tick = (tick + 1) % 97;
+      return (tick + 0.37) / 100;
+    };
+    Date.now = () => 1700000000000 + (++tick) * 12345;
+
+    const baselineSeeds = new Map<string, ReturnType<typeof selectProviderFromSeed>>();
+    for (const diff of DIFFICULTY_ORDER) {
+      for (let lvl = 1; lvl <= 10; lvl++) {
+        const key = `${diff}:level:${lvl}`;
+        baselineSeeds.set(key, selectProviderFromSeed(key));
+      }
+    }
+
+    // Recompute under different scrambled Math.random/Date.now states and reversed order
+    for (const diff of [...DIFFICULTY_ORDER].reverse()) {
+      for (let lvl = 10; lvl >= 1; lvl--) {
+        const key = `${diff}:level:${lvl}`;
+        assert.deepEqual(selectProviderFromSeed(key), baselineSeeds.get(key));
+      }
+    }
+
+    // Compare private session (empty localStorage) vs existing browser with stale localStorage totals
+    resetArtCacheStateForTest();
+    const privateEnv = installArtFetchAndDomMocks({ failClevelandImages: true });
+    const privateArtIds: Record<string, string> = {};
+    try {
+      for (const diff of DIFFICULTY_ORDER) {
+        const art = await loadPuzzleArtwork(generatePuzzle(diff, 1));
+        privateArtIds[diff] = `${art.provider}:${art.id}`;
+      }
+    } finally {
+      privateEnv.restore();
+    }
+
+    resetArtCacheStateForTest();
+    const cachedEnv = installArtFetchAndDomMocks({ failClevelandImages: true });
+    try {
+      // Seed stale totals (e.g., artic: 417 instead of mock live 500, met dept1/dept11 stale)
+      cachedEnv.lsMap.set('arrowway_art_totals_v5', JSON.stringify({ artic: 417, cleveland: 486, met: 150 }));
+      cachedEnv.lsMap.set(
+        'arrowway_met_dept_totals_v1',
+        JSON.stringify({ total: 150, dept1Total: 50, dept11Total: 100 })
+      );
+
+      for (const diff of DIFFICULTY_ORDER) {
+        const art = await loadPuzzleArtwork(generatePuzzle(diff, 1));
+        assert.equal(
+          `${art.provider}:${art.id}`,
+          privateArtIds[diff],
+          `${diff}:1 must select identical artwork regardless of stale localStorage totals`
+        );
+      }
+    } finally {
+      cachedEnv.restore();
+    }
+  } finally {
+    Math.random = origRandom;
+    Date.now = origDateNow;
+  }
+});
+
 test('SoundEngine recovers cleanly from PWA interrupted, wedged, and closed AudioContexts', async () => {
   const globals = globalThis as unknown as {
     window?: {

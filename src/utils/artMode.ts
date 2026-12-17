@@ -661,46 +661,54 @@ interface FetchedProviderRecord {
 }
 
 async function fetchMetDeptTotals(signal?: AbortSignal): Promise<MetDeptTotals> {
-  const existing = getSavedMetDeptTotals();
-  if (existing) return existing;
+  if (cachedMetDeptTotals) return cachedMetDeptTotals;
 
-  const r1 = await fetchWithTimeout(buildMetDeptSearchUrl(1, 0), signal);
-  if (!r1.ok) {
-    throw new Error(`Met dept 1 count failed (${r1.status})`);
-  }
-  const j1 = (await r1.json()) as MetSearchResponse;
-  const dept1Total = j1.total;
-  if (typeof dept1Total !== 'number' || !Number.isFinite(dept1Total) || dept1Total <= 0) {
-    throw new Error('Met dept 1 response missing total count');
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new DOMException('Aborted', 'AbortError'));
-      return;
+  try {
+    const r1 = await fetchWithTimeout(buildMetDeptSearchUrl(1, 0), signal);
+    if (!r1.ok) {
+      throw new Error(`Met dept 1 count failed (${r1.status})`);
     }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, 100);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+    const j1 = (await r1.json()) as MetSearchResponse;
+    const dept1Total = j1.total;
+    if (typeof dept1Total !== 'number' || !Number.isFinite(dept1Total) || dept1Total <= 0) {
+      throw new Error('Met dept 1 response missing total count');
+    }
 
-  const r11 = await fetchWithTimeout(buildMetDeptSearchUrl(11, 0), signal);
-  if (!r11.ok) {
-    throw new Error(`Met dept 11 count failed (${r11.status})`);
-  }
-  const j11 = (await r11.json()) as MetSearchResponse;
-  const dept11Total = j11.total;
-  if (typeof dept11Total !== 'number' || !Number.isFinite(dept11Total) || dept11Total <= 0) {
-    throw new Error('Met dept 11 response missing total count');
-  }
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, 100);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
 
-  return saveMetDeptTotals(dept1Total, dept11Total);
+    const r11 = await fetchWithTimeout(buildMetDeptSearchUrl(11, 0), signal);
+    if (!r11.ok) {
+      throw new Error(`Met dept 11 count failed (${r11.status})`);
+    }
+    const j11 = (await r11.json()) as MetSearchResponse;
+    const dept11Total = j11.total;
+    if (typeof dept11Total !== 'number' || !Number.isFinite(dept11Total) || dept11Total <= 0) {
+      throw new Error('Met dept 11 response missing total count');
+    }
+
+    return saveMetDeptTotals(dept1Total, dept11Total);
+  } catch (err) {
+    if (signal?.aborted && err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    const fallback = getSavedMetDeptTotals();
+    if (fallback) return fallback;
+    throw err;
+  }
 }
 
 async function fetchTotalForProvider(
@@ -714,28 +722,32 @@ async function fetchTotalForProvider(
     return CLEVELAND_ACCESSIONS.length;
   }
 
-  const existing = getSavedProviderTotal(provider);
-  if (existing !== null && (provider !== 'artic' || existing <= 650)) {
-    if (provider === 'met' && !getSavedMetDeptTotals()) {
-      const totals = await fetchMetDeptTotals(signal);
-      return totals.total;
-    }
-    return existing;
-  }
-
   if (provider === 'artic') {
-    const res = await fetchArticWithTimeout(buildArticSearchUrl(1), signal);
-    if (!res.ok) {
-      if (existing !== null) return existing;
-      throw new Error(`Artic count request failed (${res.status})`);
+    const sessionCached = cachedProviderTotals.artic;
+    if (typeof sessionCached === 'number' && sessionCached > 0 && sessionCached <= 650) {
+      return sessionCached;
     }
-    const json = (await res.json()) as ArticSearchResponse;
-    const total = json.pagination?.total;
-    if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) {
-      if (existing !== null) return existing;
-      throw new Error('Artic response missing total count');
+    try {
+      const res = await fetchArticWithTimeout(buildArticSearchUrl(1), signal);
+      if (!res.ok) {
+        throw new Error(`Artic count request failed (${res.status})`);
+      }
+      const json = (await res.json()) as ArticSearchResponse;
+      const total = json.pagination?.total;
+      if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) {
+        throw new Error('Artic response missing total count');
+      }
+      return saveProviderTotal('artic', total);
+    } catch (err) {
+      if (signal?.aborted && err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      const fallback = getSavedProviderTotal('artic');
+      if (fallback !== null && fallback <= 650) {
+        return fallback;
+      }
+      throw err;
     }
-    return saveProviderTotal('artic', total);
   }
 
   const totals = await fetchMetDeptTotals(signal);
@@ -1551,7 +1563,8 @@ async function fetchAndProcessPuzzleArtwork(
   signal: AbortSignal | undefined,
   knownBoard: PuzzleBoard | null
 ): Promise<ArtworkPuzzleData> {
-  const seedKey = `${difficulty}:level:${level}`;
+  const safeLevel = Math.max(1, Math.floor(level));
+  const seedKey = `${difficulty}:level:${safeLevel}`;
   const { provider, providerIndex, imageSeed } = selectProviderFromSeed(seedKey);
 
   let lastError: unknown = null;
